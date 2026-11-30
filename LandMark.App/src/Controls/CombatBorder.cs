@@ -8,9 +8,11 @@ namespace LandMark.Controls;
 /// <summary>
 /// A character tag in a stack's alert: "Mining Alt · 1 away". <paramref name="Lit"/> is the character's top effect,
 /// whose color fills the tag at all times (null: dark); <paramref name="Effects"/> are its effect names to show after
-/// it; <paramref name="Dim"/> fades the tag and those names together while it isn't its turn.
+/// it; <paramref name="Dim"/> fades the tag and those names together while it isn't its turn. <paramref name="Jump"/>
+/// is a recent system change ("→ Perimeter" or "Jita → Perimeter"), drawn as a white bubble after the effects; a
+/// character with only a system change gets a white tag too.
 /// </summary>
-internal sealed record CombatTag(string Text, CombatEffect? Lit, IReadOnlyList<CombatEffect> Effects, bool Dim);
+internal sealed record CombatTag(string Text, CombatEffect? Lit, IReadOnlyList<CombatEffect> Effects, bool Dim, string? Jump = null, bool White = false);
 
 /// <summary>
 /// Draws a combat-alert border: one effect per edge and one as brackets on the corners, as the user's layout
@@ -55,8 +57,15 @@ internal sealed class CombatBorder : Control
     {
         double s = Scale;
         double w = Bounds.Width, h = Bounds.Height;
-        if (w <= 0 || h <= 0 || Zones.IsEmpty) { DrawCaption(ctx, s); return; }
+        if (w <= 0 || h <= 0) { DrawCaption(ctx, s); return; }
         double t = Math.Max(1, BorderPx / s);
+        if (Zones.IsEmpty)
+        {
+            // Nothing attacking anyone, but a stacked character changed systems: just its tags, no border.
+            DrawNames(ctx, s, t);
+            DrawCaption(ctx, s);
+            return;
+        }
         double c = Math.Min(CornerPx / s, Math.Min(w * 0.2, h * 0.3));
 
         double r = Math.Min(CornerRadius, Math.Min(w, h) / 2);
@@ -180,32 +189,74 @@ internal sealed class CombatBorder : Control
     /// <summary>A stack's tags in one centered row: each character tag (dark, or lit in its effect's color), then its effect names.</summary>
     private void DrawTags(DrawingContext ctx, double t)
     {
-        double size = 13, padX = 8, padY = 4, gap = 6, groupGap = 14, radius = 4;
-        var items = new List<(FormattedText Ft, IBrush? Fill, bool Edge, double Opacity, double Before)>();
-        for (int g = 0; g < Tags.Count; g++)
+        double size = 13, padX = 8, padY = 4, gap = 6, groupGap = 14, lineGap = 6, radius = 4;
+        // One group per character: its tag, its effect names, then its system change. A group that doesn't fit on
+        // the line wraps onto the next one as a whole, so nothing is cut off on a narrow client.
+        var groups = new List<List<(FormattedText Ft, IBrush Fill, bool Edge, double Opacity)>>();
+        foreach (var tag in Tags)
         {
-            var tag = Tags[g];
-            var lit = tag.Lit is { } e ? ColorOf(e) : (Color?)null;
-            items.Add((Draw.Text(tag.Text, size, lit is { } lc ? TextOn(lc) : Brushes.White, bold: true),
-                lit is { } l ? new SolidColorBrush(l) : TagBack, lit == null, tag.Dim ? 0.35 : 1, g == 0 ? 0 : groupGap));
+            var g = new List<(FormattedText, IBrush, bool, double)>();
+            double opacity = tag.Dim ? 0.35 : 1;
+            if (tag.Lit is { } e)
+            {
+                var c = ColorOf(e);
+                g.Add((Draw.Text(tag.Text, size, TextOn(c), bold: true), new SolidColorBrush(c), false, opacity));
+            }
+            else if (tag.Jump != null || tag.White) g.Add((Draw.Text(tag.Text, size, TagText, bold: true), Brushes.White, false, opacity));
+            else g.Add((Draw.Text(tag.Text, size, Brushes.White, bold: true), TagBack, true, opacity));
             foreach (var fx in tag.Effects)
             {
                 var c = ColorOf(fx);
-                items.Add((Draw.Text(CombatEffects.Tag(fx), size, TextOn(c), bold: true), new SolidColorBrush(c), false, tag.Dim ? 0.35 : 1, gap));
+                g.Add((Draw.Text(CombatEffects.Tag(fx), size, TextOn(c), bold: true), new SolidColorBrush(c), false, opacity));
             }
+            // A system change stays at full strength; it doesn't take turns.
+            if (tag.Jump != null) g.Add((Draw.Text(tag.Jump, size, TagText, bold: true), Brushes.White, false, 1));
+            groups.Add(g);
         }
-        double total = items.Sum(i => i.Ft.Width + 2 * padX + i.Before);
-        double x = (Bounds.Width - total) / 2, y = t + 8;
-        foreach (var (ft, fill, edge, opacity, before) in items)
+
+        double GroupWidth(List<(FormattedText Ft, IBrush Fill, bool Edge, double Opacity)> g) =>
+            g.Sum(i => i.Ft.Width + 2 * padX) + gap * (g.Count - 1);
+        double room = Math.Max(100, Bounds.Width - 2 * (t + 8));
+        var lines = new List<List<List<(FormattedText Ft, IBrush Fill, bool Edge, double Opacity)>>>();
+        var line = new List<List<(FormattedText Ft, IBrush Fill, bool Edge, double Opacity)>>();
+        double lineW = 0;
+        foreach (var g in groups)
         {
-            x += before;
-            var r = new Rect(x, y, ft.Width + 2 * padX, ft.Height + 2 * padY);
-            using (ctx.PushOpacity(opacity))
+            double w = GroupWidth(g);
+            if (line.Count > 0 && lineW + groupGap + w > room)
             {
-                ctx.DrawRectangle(fill, edge ? TagEdge : null, new RoundedRect(r, radius));
-                ctx.DrawText(ft, new Point(x + padX, y + padY));
+                lines.Add(line);
+                line = new();
+                lineW = 0;
             }
-            x += r.Width;
+            lineW += (line.Count > 0 ? groupGap : 0) + w;
+            line.Add(g);
+        }
+        if (line.Count > 0) lines.Add(line);
+
+        double y = t + 8;
+        foreach (var l in lines)
+        {
+            double total = l.Sum(GroupWidth) + groupGap * (l.Count - 1);
+            double x = (Bounds.Width - total) / 2, lineH = 0;
+            for (int gi = 0; gi < l.Count; gi++)
+            {
+                if (gi > 0) x += groupGap;
+                for (int ii = 0; ii < l[gi].Count; ii++)
+                {
+                    var (ft, fill, edge, opacity) = l[gi][ii];
+                    if (ii > 0) x += gap;
+                    var r = new Rect(x, y, ft.Width + 2 * padX, ft.Height + 2 * padY);
+                    using (ctx.PushOpacity(opacity))
+                    {
+                        ctx.DrawRectangle(fill, edge ? TagEdge : null, new RoundedRect(r, radius));
+                        ctx.DrawText(ft, new Point(x + padX, y + padY));
+                    }
+                    x += r.Width;
+                    lineH = Math.Max(lineH, r.Height);
+                }
+            }
+            y += lineH + lineGap;
         }
     }
 

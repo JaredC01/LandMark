@@ -151,7 +151,7 @@ internal static class Dialogs
     // ───────────────────────────── Close all clients ─────────────────────────────
 
     /// <summary>The "Close EVE clients?" confirmation: a checkbox per running client. Cancel is the default.</summary>
-    public static async Task<IReadOnlyList<(nint Handle, string Name)>?> CloseClientsAsync(Window? owner, IReadOnlyList<(nint Handle, string Name)> clients)
+    public static async Task<IReadOnlyList<(nint Handle, string Name)>?> CloseClientsAsync(Window? owner, IReadOnlyList<(nint Handle, string Name)> clients, Func<string, string>? display = null)
     {
         IReadOnlyList<(nint, string)>? result = null;
         var w = MakeWindow("Close EVE clients?");
@@ -168,7 +168,7 @@ internal static class Dialogs
         var boxes = new List<(CheckBox Box, (nint Handle, string Name) Client)>();
         foreach (var client in clients)
         {
-            var box = new CheckBox { Content = client.Name, IsChecked = true, Margin = new Thickness(0, 2) };
+            var box = new CheckBox { Content = display?.Invoke(client.Name) ?? client.Name, IsChecked = true, Margin = new Thickness(0, 2) };
             panel.Children.Add(box);
             boxes.Add((box, client));
         }

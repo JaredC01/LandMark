@@ -235,7 +235,7 @@ internal sealed class App : Application
         var menu = NativeMenu.GetMenu(this);
         if (menu == null) NativeMenu.SetMenu(this, menu = new NativeMenu());
         var about = new NativeMenuItem("About LandMark");
-        about.Click += (_, _) => ShowSettings(4);
+        about.Click += (_, _) => ShowSettings(5);
         var settings = new NativeMenuItem("Settings…") { Gesture = new Avalonia.Input.KeyGesture(Avalonia.Input.Key.OemComma, Avalonia.Input.KeyModifiers.Meta) };
         settings.Click += (_, _) => ShowSettings();
         menu.Items.Clear();
@@ -256,6 +256,16 @@ internal sealed class App : Application
         _window?.ShowSettings(section);
     }
 
+    /// <summary>Who Show All / Hide All skip in the active layout, as shown (nicknames where in use).</summary>
+    private List<string> SkippedNames() => _engine.SkippedInActiveLayout().Select(_store.Settings.DisplayName).ToList();
+
+    /// <summary>A nickname was turned on, off or changed: refresh everything that shows names.</summary>
+    public void DisplayNamesChanged()
+    {
+        UpdateTray();
+        _window?.RefreshAll();
+    }
+
     /// <summary>Updates the icon, tooltip and menu (the menu is rebuilt only when what it shows changed).</summary>
     private void UpdateTray()
     {
@@ -265,7 +275,7 @@ internal sealed class App : Application
         _tray.ToolTipText = paused ? "LandMark (paused)" : $"LandMark: {AppInfo.Tagline}";
 
         var signature = $"{_store.Settings.ActiveLayout}|{paused}|{string.Join("|", _engine.OrderedLayouts().Select(l => l.Name))}"
-                        + $"|{string.Join("|", _engine.SkippedInActiveLayout())}";
+                        + $"|{string.Join("|", SkippedNames())}";
         if (signature == _menuSignature) return;
         _menuSignature = signature;
         // Fill the same menu instead of assigning a new one: on macOS, Avalonia throws "The menu being
@@ -292,7 +302,7 @@ internal sealed class App : Application
         menu.Items.Add(new NativeMenuItemSeparator());
         menu.Items.Add(Item("Show All", () => _engine.RestoreAll()));
         menu.Items.Add(Item("Hide All", () => _engine.MinimizeAll()));
-        if (SkippedLine(_engine.SkippedInActiveLayout()) is { } skipped)
+        if (SkippedLine(SkippedNames()) is { } skipped)
             menu.Items.Add(new NativeMenuItem(skipped) { IsEnabled = false });
         menu.Items.Add(new NativeMenuItemSeparator());
         menu.Items.Add(Item("Close All Clients…", () => _ = CloseAllFromMenuAsync()));
@@ -333,7 +343,7 @@ internal sealed class App : Application
     {
         var running = _engine.RunningClients();
         if (running.Count == 0) return;
-        var chosen = await Dialogs.CloseClientsAsync(_window is { IsVisible: true } w ? w : null, running);
+        var chosen = await Dialogs.CloseClientsAsync(_window is { IsVisible: true } w ? w : null, running, _store.Settings.DisplayName);
         if (chosen is { Count: > 0 }) _engine.CloseClients(chosen);
     }
 
@@ -430,6 +440,17 @@ internal sealed class App : Application
                 message = ok ? "Notification sent." : "The notification couldn't be shown.";
                 break;
 #if DEBUG
+            case "demo-log" when LandMark.Demo.DemoMode.Active:
+                // "Character|log line", e.g. "Scout|(None) Jumping from Jita to Perimeter".
+                var parts = (request.Layout ?? "").Split('|', 2);
+                message = parts.Length == 2 ? LandMark.Demo.DemoCombat.WriteLogLine(parts[0], parts[1]) : "Use \"Character|line\".";
+                break;
+            case "demo-focus" when LandMark.Demo.DemoMode.Active:
+                message = Windows is LandMark.Demo.DemoPlatform dp && dp.FocusCharacter(request.Layout ?? "") ? $"Focused {request.Layout}." : "No such demo character.";
+                break;
+            case "demo-overlay" when LandMark.Demo.DemoMode.Active:
+                message = LandMark.Demo.DemoCombat.Overlay(request.Layout ?? System.IO.Path.Combine(SettingsStore.Folder, "overlay.png"), _store.Settings.CombatAlerts, Overlays.LastPlans);
+                break;
             case "demo-combat" when LandMark.Demo.DemoMode.Active:
                 message = LandMark.Demo.DemoCombat.Snapshot(request.Layout ?? System.IO.Path.Combine(SettingsStore.Folder, "combat.png"), _store.Settings.CombatAlerts);
                 break;

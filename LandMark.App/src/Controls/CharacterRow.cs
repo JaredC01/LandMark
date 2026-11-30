@@ -24,7 +24,8 @@ internal sealed record RowInfo(
     AudioRow? Audio,
     CombatRow? Combat,
     int StackIndex = -1,
-    int StackCount = 0);
+    int StackCount = 0,
+    string? Nickname = null);
 
 /// <summary>A character's combat alert squares in the viewed layout (only while combat alerts are on): each effect, its color, and whether it's on.</summary>
 internal sealed record CombatRow(IReadOnlyList<(LandMark.Combat.CombatEffect Effect, Color Color, bool On)> Effects);
@@ -193,7 +194,9 @@ internal sealed class CharacterRow : Border
         bool focused = info.Audio?.Focused == true;
         var nameCell = new NameCell
         {
-            CharName = name,
+            // With a nickname in use: the nickname, then the real name in an outlined box.
+            CharName = info.Nickname ?? name,
+            RealName = info.Nickname != null ? name : null,
             TagText = tag,
             DotColor = info.Running ? Palette.SuccessDot : Palette.Muted,
             TagBack = info.Running ? Palette.AccentFill : Palette.NeutralTag,
@@ -283,6 +286,7 @@ internal sealed class CharacterRow : Border
         followItem.IsChecked = info.Follows;
         items.Add(followItem);
         items.Add(new Separator());
+        items.Add(MenuItem("Nickname…", () => ActionRequested?.Invoke(Character, "nickname")));
         items.Add(MenuItem("Forget character", () => ActionRequested?.Invoke(Character, "forget")));
         ContextMenu = new ContextMenu { ItemsSource = items };
     }

@@ -8,9 +8,10 @@ public enum LogEventKind { Effect, Jump }
 /// <summary>
 /// One thing a game log line says happened to the log's character. <see cref="Key"/> identifies the source
 /// (who and which module), so repeats of the same module can be timed; <see cref="Module"/> is the module
-/// name where the line gives one (neut, nos, jam).
+/// name where the line gives one (neut, nos, jam). For a jump, <see cref="From"/> and <see cref="To"/> are the systems.
 /// </summary>
-public sealed record LogEvent(LogEventKind Kind, DateTime LogTimeUtc, CombatEffect Effect, string Key, string? Module);
+public sealed record LogEvent(LogEventKind Kind, DateTime LogTimeUtc, CombatEffect Effect, string Key, string? Module,
+    string? From = null, string? To = null);
 
 /// <summary>
 /// Reads lines from EVE's game logs (Documents/EVE/logs/Gamelogs). Only lines about the log's own character
@@ -30,6 +31,9 @@ public static partial class GameLogParser
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex SpaceRx();
+
+    [GeneratedRegex(@"^Jumping from (.+?) to (.+)$")]
+    private static partial Regex JumpRx();
 
     [GeneratedRegex(@"^Warp (scramble|disruption) attempt from (.+?) to you\b")]
     private static partial Regex TackleRx();
@@ -54,8 +58,9 @@ public static partial class GameLogParser
         var plain = Plain(raw);
 
         if (kind == "None")
-            return plain.StartsWith("Jumping from ", StringComparison.Ordinal)
-                ? new LogEvent(LogEventKind.Jump, at, CombatEffect.Scram, "jump", null) : null;
+            return JumpRx().Match(plain) is { Success: true } j
+                ? new LogEvent(LogEventKind.Jump, at, CombatEffect.Scram, "jump", null, j.Groups[1].Value.Trim(), j.Groups[2].Value.Trim())
+                : null;
         if (kind != "combat") return null;
 
         if (raw.StartsWith(IncomingDamage, StringComparison.Ordinal) && plain.Contains(" from ", StringComparison.Ordinal))

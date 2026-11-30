@@ -58,6 +58,12 @@ internal static class DemoData
                 ["Hauler"] = new() { Mute = true },
             },
             CombatAlerts = new CombatAlertSettings { Enabled = true, ShowNames = true },
+            Nicknames = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Scout"] = new() { Name = "Eyes", Use = true },
+                ["Logi Alt"] = new() { Name = "Logi", Use = true },
+                ["Cyno Alt"] = new() { Name = "Bridge", Use = false },
+            },
             LastModes = new(StringComparer.OrdinalIgnoreCase)
             {
                 ["Cyno Alt"] = ClientMode.FixedWindow,

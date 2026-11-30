@@ -26,6 +26,10 @@ internal sealed partial class MainWindow
     private readonly Slider _combatWidth = new() { Minimum = 4, Maximum = 14, Width = 180, TickFrequency = 1, IsSnapToTickEnabled = true };
     private readonly TextBlock _combatWidthText = new() { Width = 48 };
     private readonly NumericUpDown _combatDamage = new() { Minimum = 5, Maximum = 30, Increment = 1, Width = 120, FormatString = "0" };
+    private readonly CheckBox _combatJumps = new() { Content = "Show when a stacked character changes systems" };
+    private readonly CheckBox _combatJumpFrom = new() { Content = "Also show the system it jumped from" };
+    private readonly NumericUpDown _combatJumpSeconds = new() { Minimum = 3, Maximum = 30, Increment = 1, Width = 120, FormatString = "0" };
+    private readonly StackPanel _combatJumpOptions = new() { Spacing = 4, Margin = new Thickness(28, 6, 0, 0) };
     private bool _combatUpdating;
 
     private CombatAlertSettings CombatSettings => _store.Settings.CombatAlerts;
@@ -169,6 +173,43 @@ internal sealed partial class MainWindow
             SaveCombat();
         };
 
+        // Stacked clients: a bubble when a character behind others in its stack changes systems.
+        _combatJumps.IsChecked = s.StackJumps;
+        _combatJumps.IsCheckedChanged += (_, _) =>
+        {
+            if (_combatUpdating) return;
+            CombatSettings.StackJumps = _combatJumps.IsChecked == true;
+            SaveCombat();
+        };
+        _combatJumpFrom.IsChecked = s.StackJumpFrom;
+        _combatJumpFrom.IsCheckedChanged += (_, _) =>
+        {
+            if (_combatUpdating) return;
+            CombatSettings.StackJumpFrom = _combatJumpFrom.IsChecked == true;
+            SaveCombat();
+        };
+        _combatJumpSeconds.Value = s.StackJumpSeconds;
+        _combatJumpSeconds.ValueChanged += (_, _) =>
+        {
+            if (_combatUpdating || _combatJumpSeconds.Value is not { } v) return;
+            CombatSettings.StackJumpSeconds = (int)Math.Clamp(Math.Round(v), 3, 30);
+            SaveCombat();
+        };
+        _combatJumpOptions.Children.Add(_combatJumpFrom);
+        _combatJumpOptions.Children.Add(SubLine("“Jita → Perimeter” instead of “→ Perimeter”."));
+        _combatJumpOptions.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Margin = new Thickness(0, 6, 0, 0),
+            Children =
+            {
+                new TextBlock { Text = "Show it for", VerticalAlignment = VerticalAlignment.Center },
+                _combatJumpSeconds,
+                new TextBlock { Text = "seconds, or until you bring that client forward", VerticalAlignment = VerticalAlignment.Center },
+            },
+        });
+
         RefreshCombat();
         return new StackPanel
         {
@@ -200,6 +241,17 @@ internal sealed partial class MainWindow
                         new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _combatDamage, new TextBlock { Text = "seconds without a hit", VerticalAlignment = VerticalAlignment.Center } } },
                         SmallNote("Scram and Disruption clear when the character jumps or you click into that client."),
                         SmallNote("Neut, Nos and Jam clear when the module's cycle ends without being reapplied."),
+                    },
+                }),
+                TopCell("Stacked clients", new StackPanel
+                {
+                    Spacing = 1,
+                    Children =
+                    {
+                        _combatJumps,
+                        SubLine("A white bubble on the stack names the character and its new system."),
+                        SubLine("EVE's game log records gate jumps only, not warps, docking or undocking."),
+                        _combatJumpOptions,
                     },
                 }),
             },
@@ -374,6 +426,12 @@ internal sealed partial class MainWindow
             _combatWidth.Value = s.BorderWidth;
             _combatWidthText.Text = $"{s.BorderWidth} px";
             _combatDamage.Value = s.DamageSeconds;
+            _combatJumps.IsChecked = s.StackJumps;
+            _combatJumpFrom.IsChecked = s.StackJumpFrom;
+            _combatJumpSeconds.Value = s.StackJumpSeconds;
+            // The sub-options keep their own values while the main option is off, grayed out.
+            _combatJumpOptions.IsEnabled = s.StackJumps;
+            _combatJumpOptions.Opacity = s.StackJumps ? 1 : 0.45;
             _combatMap.InvalidateVisual();
 
             _combatCheck.Children.Clear();

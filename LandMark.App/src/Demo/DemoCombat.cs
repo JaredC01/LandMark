@@ -15,23 +15,49 @@ namespace LandMark.Demo;
 /// </summary>
 internal static class DemoCombat
 {
-    public static string Snapshot(string path, CombatAlertSettings settings)
+    public static string Snapshot(string path, CombatAlertSettings settings) =>
+        Render(path, settings, new HashSet<CombatEffect> { CombatEffect.Neut },
+        [
+            new CombatTag("PvP Main · Active", CombatEffect.Damage, [CombatEffect.Damage], Dim: true),
+            new CombatTag("Logi Alt · 1 away", CombatEffect.Neut, [CombatEffect.Neut], Dim: false),
+        ]);
+
+    /// <summary>Writes a game log line for a demo character into the demo's own log folder (never EVE's).</summary>
+    public static string WriteLogLine(string character, string line)
+    {
+        var folder = GameLogReader.FolderOverride ?? throw new InvalidOperationException("Not in demo mode.");
+        var now = DateTime.UtcNow;
+        var file = Path.Combine(folder, $"{now:yyyyMMdd}_000000_{Math.Abs(character.GetHashCode()) % 100000}.txt");
+        if (!File.Exists(file))
+            File.WriteAllText(file, "------------------------------------------------------------\r\n  Gamelog\r\n"
+                + $"  Listener: {character}\r\n  Session Started: {now:yyyy.MM.dd HH:mm:ss}\r\n"
+                + "------------------------------------------------------------\r\n");
+        File.AppendAllText(file, $"[ {now:yyyy.MM.dd HH:mm:ss} ] {line}\r\n");
+        return $"Wrote to {Path.GetFileName(file)}: {line}";
+    }
+
+    /// <summary>Renders the first overlay the app would show right now (demo mode draws no real overlay windows).</summary>
+    public static string Overlay(string path, CombatAlertSettings settings, IReadOnlyList<(IReadOnlySet<CombatEffect> Effects, IReadOnlyList<CombatTag> Tags)> plans)
+    {
+        if (plans.Count == 0) return "No overlay to show right now.";
+        var (effects, tags) = plans[0];
+        return Render(path, settings, effects, tags);
+    }
+
+    private static string Render(string path, CombatAlertSettings settings, IReadOnlySet<CombatEffect> effects, IReadOnlyList<CombatTag> tags)
     {
         const double w = 960, h = 540;
-        var neut = new HashSet<CombatEffect> { CombatEffect.Neut };
         var border = new CombatBorder
         {
-            Zones = BorderZones.For(neut, settings.SpareEdges, settings.Spots),
+            Zones = BorderZones.For(effects, settings.SpareEdges, settings.Spots),
             ColorOf = e => Color.Parse(settings.ColorOf(e)),
             BorderPx = settings.BorderWidth,
             Hot = true,
             Glow = settings.Glow,
             CornerRadius = PlatformFactory.IsMac ? 16 : 0,
-            Tags =
-            [
-                new CombatTag("PvP Main · Active", CombatEffect.Damage, [CombatEffect.Damage], Dim: true),
-                new CombatTag("Logi Alt · 1 away", CombatEffect.Neut, [CombatEffect.Neut], Dim: false),
-            ],
+            Tags = tags,
+            // As the real overlay: effect names along the top when there are no character tags.
+            Names = tags.Count == 0 && settings.ShowNames ? CombatEffects.All.Where(effects.Contains).ToList() : Array.Empty<CombatEffect>(),
         };
         var sky = new Border
         {
@@ -67,7 +93,7 @@ internal static class DemoCombat
         Directory.CreateDirectory(Path.GetDirectoryName(path) ?? ".");
         bitmap.Save(path, new PngBitmapEncoderOptions());
         window.Close();
-        return $"Saved the demo combat alert to {path}.";
+        return $"Saved the overlay picture to {path}.";
     }
 }
 #endif

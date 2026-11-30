@@ -237,6 +237,9 @@ public sealed partial class Engine
             .FirstOrDefault();
     }
 
+    /// <summary>Cycle stacked clients brought this client (window, character) to the front of its stack.</summary>
+    public event Action<nint, string>? StackCycled;
+
     /// <summary>
     /// Cycle stacked clients: in the stack holding the focused EVE client (or, failing that, the stack under the
     /// mouse pointer), brings the next running client in stack order to the front and gives it focus. A minimized
@@ -298,6 +301,7 @@ public sealed partial class Engine
 
         _stackFront[key] = next;
         _lastCycle = (key, DateTime.UtcNow);
+        StackCycled?.Invoke(client.Handle, next);
         long picked = sw.ElapsedMilliseconds;
         if (_os.IsMinimized(client.Handle))
         {

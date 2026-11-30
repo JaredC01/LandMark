@@ -46,6 +46,8 @@ internal sealed class MonitorCanvas : Control
 
     /// <summary>A character to outline (from a "New character seen" Assign).</summary>
     public string? Highlight { get; set; }
+    /// <summary>How a character's name is shown (its nickname while in use). Names stay the keys for dragging and menus.</summary>
+    public Func<string, string> Display { get; set; } = n => n;
 
     /// <summary>A disconnected display's Forget pill was clicked.</summary>
     public event Action<string>? ForgetRequested;
@@ -524,7 +526,7 @@ internal sealed class MonitorCanvas : Control
     }
 
     /// <summary>Where each name goes in a "Behind: a, b" line along the bottom of a fully covered Full block.</summary>
-    private static List<(Rect Rect, string Name)> BehindRows(Rect r, List<string> names)
+    private List<(Rect Rect, string Name)> BehindRows(Rect r, List<string> names)
     {
         var rows = new List<(Rect, string)>();
         double lineH = Draw.Measure("Ag", Small).Height;
@@ -532,7 +534,7 @@ internal sealed class MonitorCanvas : Control
         double x = r.X + 6 + Draw.Measure("Behind: ", Small).Width;
         foreach (var n in names)
         {
-            double w = Draw.Measure(n, Small).Width;
+            double w = Draw.Measure(Display(n), Small).Width;
             if (x + w > r.Right - 4) break;
             rows.Add((new Rect(x, y, w, lineH), n));
             x += w + Draw.Measure(", ", Small).Width;
@@ -551,7 +553,7 @@ internal sealed class MonitorCanvas : Control
             var (rect, n) = rows[i];
             if (n == _hoverName && !_dragActive) ctx.DrawRectangle(Palette.HoverFill, null, rect.Inflate(new Thickness(2, 0)), 2, 2);
             var color = _engine.IsRunning(n) ? (t.Ghost ? Palette.WarnText : Palette.AccentText) : Palette.Muted;
-            Draw.TextIn(ctx, n + (i < rows.Count - 1 ? "," : ""), Small, color, new Rect(rect.X, rect.Y, rect.Width + 6, rect.Height), ellipsis: false);
+            Draw.TextIn(ctx, Display(n) + (i < rows.Count - 1 ? "," : ""), Small, color, new Rect(rect.X, rect.Y, rect.Width + 6, rect.Height), ellipsis: false);
         }
     }
 
@@ -571,7 +573,7 @@ internal sealed class MonitorCanvas : Control
                 var row = new Rect(r.X + 3, y, Math.Max(1, r.Width - 6), lineH);
                 if (names.Count > 1 && n == _hoverName && !_dragActive) ctx.DrawRectangle(Palette.HoverFill, null, row, 2, 2);
                 var color = _engine.IsRunning(n) ? (ghost ? Palette.WarnText : Palette.AccentText) : Palette.Muted;
-                Draw.TextIn(ctx, n, Small, color, new Rect(r.X + 5, y, Math.Max(1, r.Width - 8), lineH));
+                Draw.TextIn(ctx, Display(n), Small, color, new Rect(r.X + 5, y, Math.Max(1, r.Width - 8), lineH));
                 rows.Add((row, n));
                 y += lineH;
             }
@@ -631,7 +633,7 @@ internal sealed class MonitorCanvas : Control
                     : !running ? Palette.Muted
                     : first ? (Palette.IsDark ? Palette.Text : Palette.AccentText)
                     : Palette.AccentText;
-                Draw.TextIn(ctx, n, Small, nameColor, new Rect(circle.Right + 5, row.Y, Math.Max(1, row.Right - circle.Right - 7), rowH), bold: first && running);
+                Draw.TextIn(ctx, Display(n), Small, nameColor, new Rect(circle.Right + 5, row.Y, Math.Max(1, row.Right - circle.Right - 7), rowH), bold: first && running);
             }
         }
         return rows;

@@ -309,6 +309,8 @@ internal sealed class NameCell : Control
     public string SpotText { get; init; } = "";
     public bool SpotWarning { get; init; }
     public bool Focused { get; init; }
+    /// <summary>The character's real name, shown in a small outlined box after <see cref="CharName"/> when that's a nickname.</summary>
+    public string? RealName { get; init; }
 
     private const string FocusedText = "Focused";
 
@@ -326,14 +328,24 @@ internal sealed class NameCell : Control
         ctx.DrawEllipse(DotColor, null, new Rect(0, y + (name.Height - dot) / 2, dot, dot));
         double tx = dot + 7;
 
-        // Line 1: name, trimmed so a Focused tag still fits right after it.
+        // Line 1: name (or nickname, then the real name in an outlined box), trimmed so a Focused tag still fits after it.
         double focusW = Focused ? Draw.Measure(FocusedText, small).Width + 10 : 0;
-        double nameRoom = Math.Max(1, w - tx - (Focused ? focusW + 6 : 0));
+        bool real = !string.IsNullOrEmpty(RealName);
+        double realW = real ? Draw.Measure(RealName!, small).Width + 10 : 0;
+        double nameRoom = Math.Max(1, w - tx - (Focused ? focusW + 6 : 0) - (real ? realW + 6 : 0));
         double nameW = Math.Min(name.Width, nameRoom);
         Draw.TextIn(ctx, CharName, Palette.FontSize, Palette.Text, new Rect(tx, y, nameRoom, name.Height));
+        double after = tx + nameW;
+        if (real)
+        {
+            var rr = new Rect(after + 6, y + (name.Height - tagH) / 2, Math.Min(realW, Math.Max(1, w - after - 6)), tagH);
+            ctx.DrawRectangle(null, new Pen(Palette.Muted, 1), rr.Deflate(0.5), 4, 4);
+            Draw.TextIn(ctx, RealName!, small, Palette.Muted, rr.Deflate(new Thickness(5, 0)), HAlign.Center);
+            after = rr.Right;
+        }
         if (Focused)
         {
-            var fr = new Rect(tx + nameW + 6, y + (name.Height - tagH) / 2, focusW, tagH);
+            var fr = new Rect(after + 6, y + (name.Height - tagH) / 2, focusW, tagH);
             ctx.DrawRectangle(Palette.ActiveFill, null, fr, 4, 4);
             Draw.TextIn(ctx, FocusedText, small, Palette.ActiveText, fr.Deflate(new Thickness(5, 0)), HAlign.Center);
         }

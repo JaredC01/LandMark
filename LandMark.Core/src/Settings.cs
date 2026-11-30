@@ -28,6 +28,17 @@ public sealed class CharacterAudio
     public bool Mute { get; set; }
 }
 
+/// <summary>
+/// A character's nickname (all layouts). While <see cref="Use"/> is on, LandMark shows <see cref="Name"/> instead of the
+/// character's name on the map, stack tags, alert bubbles, the tray and Close All Clients (the character list shows
+/// both). Saved and logged under the real name; the pipe to Macro Deck keeps real names so its buttons stay matched.
+/// </summary>
+public sealed class CharacterNickname
+{
+    public string Name { get; set; } = "";
+    public bool Use { get; set; }
+}
+
 /// <summary>Exact window position saved by "Capture current windows", as an offset from the monitor's top-left, in real pixels.</summary>
 public sealed record ExactRect(int X, int Y, int Width, int Height);
 
@@ -89,6 +100,8 @@ public sealed class AppSettings
     public HotkeySetting? ReapplyHotkey { get; set; }
     /// <summary>Cycle stacked clients: brings the next client in a stack to the front. Off until set.</summary>
     public HotkeySetting? CycleHotkey { get; set; }
+    /// <summary>After Cycle stacked clients, briefly show who's in front ("Scout · Active") over that client.</summary>
+    public bool CycleShowsActive { get; set; } = true;
     /// <summary>Order of the character list.</summary>
     public CharacterSort CharacterSort { get; set; } = CharacterSort.Alphabetical;
     public bool StartWithWindows { get; set; } = true;
@@ -122,6 +135,16 @@ public sealed class AppSettings
     public string? AudioOutputDevice { get; set; }
     public Dictionary<string, CharacterAudio> CharacterAudio { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Nicknames by character name (Settings › Characters).</summary>
+    public Dictionary<string, CharacterNickname> Nicknames { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The character's nickname while it's in use, otherwise null.</summary>
+    public string? NicknameInUse(string character) =>
+        Nicknames.TryGetValue(character, out var n) && n.Use && !string.IsNullOrWhiteSpace(n.Name) ? n.Name.Trim() : null;
+
+    /// <summary>What LandMark shows for a character outside the character list: its nickname while in use, else its name.</summary>
+    public string DisplayName(string character) => NicknameInUse(character) ?? character;
+
     /// <summary>Combat alerts: a border around a client while the game log shows it under attack (off by default).</summary>
     public CombatAlertSettings CombatAlerts { get; set; } = new();
 }
@@ -140,14 +163,21 @@ public sealed class CombatAlertSettings
     public Dictionary<LandMark.Combat.CombatEffect, LandMark.Combat.BorderSpot> Layout { get; set; } = new();
     /// <summary>Let an effect fill edges nothing else is using.</summary>
     public bool SpareEdges { get; set; } = true;
-    /// <summary>Show the names of active effects along the top of the border.</summary>
-    public bool ShowNames { get; set; }
+    /// <summary>Show the names of active effects along the top of the border. On by default: every option starts on
+    /// (only the main switch starts off), so it's easier to turn off what you don't want than to discover it.</summary>
+    public bool ShowNames { get; set; } = true;
     public CombatFlash Flash { get; set; } = CombatFlash.Normal;
     public bool Glow { get; set; } = true;
     /// <summary>Border width in pixels (4–14).</summary>
     public int BorderWidth { get; set; } = 8;
     /// <summary>Damage clears this many seconds after the last hit (5–30).</summary>
     public int DamageSeconds { get; set; } = 10;
+    /// <summary>Show a bubble when a character behind others in its stack jumps to another system.</summary>
+    public bool StackJumps { get; set; } = true;
+    /// <summary>Include the system it jumped from in that bubble ("Jita → Perimeter").</summary>
+    public bool StackJumpFrom { get; set; } = true;
+    /// <summary>How long that bubble stays, in seconds (3–30), unless the client is brought forward first.</summary>
+    public int StackJumpSeconds { get; set; } = 8;
 
     public bool Watches(LandMark.Combat.CombatEffect e) => !Watch.TryGetValue(e, out var on) || on;
 
@@ -170,6 +200,7 @@ public sealed class CombatAlertSettings
         Layout = LandMark.Combat.CombatLayout.From(Layout).Moves();
         BorderWidth = Math.Clamp(BorderWidth, 4, 14);
         DamageSeconds = Math.Clamp(DamageSeconds, 5, 30);
+        StackJumpSeconds = Math.Clamp(StackJumpSeconds, 3, 30);
     }
 }
 
@@ -245,6 +276,14 @@ public sealed class SettingsStore
                 audio[kv.Key] = kv.Value;
             }
         s.CharacterAudio = audio;
+        var nicks = new Dictionary<string, CharacterNickname>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in s.Nicknames ?? new Dictionary<string, CharacterNickname>())
+            if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value != null)
+            {
+                kv.Value.Name = (kv.Value.Name ?? "").Trim();
+                if (kv.Value.Name.Length > 0 || kv.Value.Use) nicks[kv.Key] = kv.Value;
+            }
+        s.Nicknames = nicks;
         s.AudioQuieterDb = Math.Clamp(double.IsFinite(s.AudioQuieterDb) ? s.AudioQuieterDb : -12, -30, 0);
         s.CombatAlerts ??= new CombatAlertSettings();
         s.CombatAlerts.Normalize();

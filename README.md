@@ -11,7 +11,8 @@ LandMark remembers where each of your characters' EVE windows belongs and puts i
 
 - **Layouts** – Drag characters onto your monitors: corners give quarters, edges give halves, the center gives full screen. Or click **Save client positions** to keep where your windows are right now. Each layout is saved and applied with a simple click.
 - **Placement on login** – When a character logs in, its window moves to its spot in the active layout. Pause it any time from the tray.
-- **Stacks** – Put several characters on the same spot and switch between them with the **Cycle stacked clients** hotkey, in the order you choose.
+- **Stacks** – Put several characters on the same spot and switch between them with the **Cycle stacked clients** hotkey, in the order you choose. A bubble names who you switched to, and another shows when a character behind the others jumps to a new system.
+- **Nicknames** – Give each character a nickname ("Scout", "Logi") to show on the map, in stack tags and alerts, and in the tray, for example while recording without showing character names.
 - **Show All / Hide All** – Bring every client to the front or tuck them all away, with per-layout choices for who's included.
 - **Client audio** (optional) – Hear each client on its own side, set automatically by the monitor it's on or by hand per character (left, center or right). Shift a character's pitch so you can tell by ear which client is taking fire or warping, mute one, or make background clients quieter.
 - **Combat alerts** (optional) – A colored border lights up around a client when that character is under attack: damage, warp scrams, warp disruption, ECM jams, and energy neutralizers and nosferatu (neuts / nos) each have their own color and edge, so you know which client needs you without switching to it.

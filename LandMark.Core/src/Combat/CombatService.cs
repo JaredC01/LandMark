@@ -15,6 +15,7 @@ public sealed class CombatService : IDisposable
     private readonly GameLogReader _reader = new();
     private readonly CombatTracker _tracker = new();
     private Dictionary<nint, HashSet<CombatEffect>> _active = new();
+    private readonly Dictionary<string, JumpNote> _jumps = new(StringComparer.OrdinalIgnoreCase);
     private string? _focused;
     private bool _wasEnabled;
     private DateTime _testStart;
@@ -35,6 +36,13 @@ public sealed class CombatService : IDisposable
 
     /// <summary>Active effects by client window, already filtered to the effects being watched.</summary>
     public IReadOnlyDictionary<nint, HashSet<CombatEffect>> Active => _active;
+
+    /// <summary>
+    /// Recent system changes by character (Settings › Combat alerts › Show when a stacked character changes systems):
+    /// each lasts <see cref="CombatAlertSettings.StackJumpSeconds"/>, or until that character's client is brought to the
+    /// front. The overlays show them only for characters behind others in a stack.
+    /// </summary>
+    public IReadOnlyDictionary<string, JumpNote> Jumps => _jumps;
 
     /// <summary>The caption to show in the middle of each client during a test, or null.</summary>
     public (string Title, string Detail)? TestCaption { get; private set; }
@@ -89,6 +97,7 @@ public sealed class CombatService : IDisposable
     {
         var now = DateTime.UtcNow;
         var next = new Dictionary<nint, HashSet<CombatEffect>>();
+        bool jumpsChanged = false;
         (string, string)? caption = null;
 
         bool enabled = Settings.Enabled;
@@ -96,6 +105,7 @@ public sealed class CombatService : IDisposable
         {
             _reader.Reset();
             _tracker.Clear();
+            _jumps.Clear();
             _wasEnabled = enabled;
             Log.Write(enabled ? $"Combat alerts on; reading {_reader.Folder}." : "Combat alerts off.");
         }
@@ -103,17 +113,30 @@ public sealed class CombatService : IDisposable
         if (enabled)
         {
             _tracker.DamageTimeout = TimeSpan.FromSeconds(Settings.DamageSeconds);
+            var jumpsBefore = string.Join("|", _jumps.Select(kv => $"{kv.Key}>{kv.Value.To}"));
             foreach (var (character, line) in _reader.ReadNew())
-                if (GameLogParser.Parse(line) is { } ev) _tracker.Add(character, ev, now);
+            {
+                if (GameLogParser.Parse(line) is not { } ev) continue;
+                _tracker.Add(character, ev, now);
+                if (ev.Kind == LogEventKind.Jump && ev.To != null && Settings.StackJumps)
+                    _jumps[character] = new JumpNote(ev.From, ev.To, now + TimeSpan.FromSeconds(Settings.StackJumpSeconds));
+            }
 
-            // Bringing a client to the front counts as seeing its Scram / Disruption.
+            // Bringing a client to the front counts as seeing its Scram / Disruption, and its system change.
             uint fg = _windows.ForegroundProcessId();
             var focused = _engine.Clients.FirstOrDefault(c => c.Pid == fg && c.Character != null)?.Character;
             if (focused != _focused)
             {
-                if (focused != null) _tracker.Focused(focused);
+                if (focused != null)
+                {
+                    _tracker.Focused(focused);
+                    _jumps.Remove(focused);
+                }
                 _focused = focused;
             }
+            foreach (var gone in _jumps.Where(kv => kv.Value.Until <= now || !Settings.StackJumps).Select(kv => kv.Key).ToList())
+                _jumps.Remove(gone);
+            jumpsChanged = jumpsBefore != string.Join("|", _jumps.Select(kv => $"{kv.Key}>{kv.Value.To}"));
 
             foreach (var c in _engine.Clients)
             {
@@ -141,7 +164,7 @@ public sealed class CombatService : IDisposable
             }
         }
 
-        bool changed = caption != TestCaption || next.Count != _active.Count
+        bool changed = jumpsChanged || caption != TestCaption || next.Count != _active.Count
             || next.Any(kv => !_active.TryGetValue(kv.Key, out var old) || !old.SetEquals(kv.Value));
         _active = next;
         TestCaption = caption;
@@ -150,3 +173,6 @@ public sealed class CombatService : IDisposable
 
     public void Dispose() => _timer.Dispose();
 }
+
+/// <summary>A character's recent system change: where from (if known), where to, and until when to show it.</summary>
+public sealed record JumpNote(string? From, string To, DateTime Until);

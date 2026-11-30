@@ -24,11 +24,18 @@ internal sealed class CombatOverlays : IDisposable
     private readonly IWindowPlatform _os;
     private readonly SettingsStore _store;
     private readonly Engine _engine;
-    private readonly Dictionary<nint, OverlayWindow> _windows = new();
+    /// <summary>
+    /// Overlay windows by slot: one per stack (it moves to whichever client is in front, so cycling never tears it
+    /// down mid-flash), one per unstacked client.
+    /// </summary>
+    private readonly Dictionary<string, OverlayWindow> _windows = new();
     private readonly DispatcherTimer _timer;
     private DateTime _flashStart = DateTime.UtcNow;
     /// <summary>The clock a stack's turns run on. Unlike the flash, it isn't restarted by each new hit, so turns keep moving.</summary>
     private readonly DateTime _turnClock = DateTime.UtcNow;
+    /// <summary>The client Cycle stacked clients just brought forward, shown as "Name · Active" until a moment passes.</summary>
+    private (nint Client, string Name, DateTime Until)? _cycled;
+    private static readonly TimeSpan CycledFor = TimeSpan.FromSeconds(1.5);
 
     public CombatOverlays(CombatService combat, IWindowPlatform os, SettingsStore store, Engine engine)
     {
@@ -38,9 +45,24 @@ internal sealed class CombatOverlays : IDisposable
         _engine = engine;
         _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(100), DispatcherPriority.Normal, (_, _) => Update());
         _combat.Changed += () => { _flashStart = DateTime.UtcNow; Update(); };
+        _engine.StackCycled += (client, name) =>
+        {
+            if (!_store.Settings.CycleShowsActive) return;
+            _cycled = (client, name, DateTime.UtcNow + CycledFor);
+            // Draw after the switch, never during it: the cycle hotkey must stay instant. The client is raised a moment
+            // later in the background, so place the bubble again a few times while that settles.
+            Dispatcher.UIThread.Post(Update, DispatcherPriority.Background);
+            foreach (var ms in new[] { 40, 120, 250, 400 })
+                DispatcherTimer.RunOnce(Update, TimeSpan.FromMilliseconds(ms), DispatcherPriority.Background);
+        };
     }
 
     private CombatAlertSettings Settings => _store.Settings.CombatAlerts;
+
+#if DEBUG
+    /// <summary>The overlays as last planned (demo snapshots).</summary>
+    public IReadOnlyList<(IReadOnlySet<CombatEffect> Effects, IReadOnlyList<CombatTag> Tags)> LastPlans { get; private set; } = [];
+#endif
 
     /// <summary>Redraws with the current settings (colors, width, names, flash).</summary>
     public void Refresh() => Update();
@@ -52,41 +74,82 @@ internal sealed class CombatOverlays : IDisposable
     }
 
     /// <summary>What one overlay window shows: whose window it sits over, the effects to draw, and any tags.</summary>
-    private sealed record Plan(nint Client, IReadOnlySet<CombatEffect> Effects, IReadOnlyList<CombatTag> Tags, bool StackTurns);
+    private sealed record Plan(nint Client, IReadOnlySet<CombatEffect> Effects, IReadOnlyList<CombatTag> Tags, bool StackTurns, string Slot);
+
+    /// <summary>The overlay slot for a client: its stack's (whoever is in front), or its own when it isn't stacked.</summary>
+    private string SlotOf(nint client) => _engine.StackRun(client) is { } run ? StackSlot(run) : $"client:{client}";
+
+    private static string StackSlot(IReadOnlyList<(nint Handle, string Name)> run) =>
+        "stack:" + string.Join(",", run.Select(r => r.Handle).OrderBy(h => h));
 
     /// <summary>
-    /// One plan per overlay: a stack with an attacked client behind its Active one gets a single plan over the Active
-    /// client (taking turns when several are attacked); everything else is one plan per attacked client, as before.
+    /// One plan per overlay: a stack with an attacked client, or a client that changed systems, behind its Active one
+    /// gets a single plan over the Active client (attacked characters take turns; system changes don't); everything
+    /// else is one plan per attacked client, as before. Names are shown as nicknames where those are in use.
     /// </summary>
-    private List<Plan> Plans(IReadOnlyDictionary<nint, HashSet<CombatEffect>> active, double elapsedMs, int turnMs, bool showNames)
+    private List<Plan> Plans(IReadOnlyDictionary<nint, HashSet<CombatEffect>> active, IReadOnlyDictionary<string, JumpNote> jumps,
+        double elapsedMs, int turnMs, bool showNames, bool jumpFrom)
     {
         var plans = new List<Plan>();
         var done = new HashSet<nint>();
-        foreach (var (client, effects) in active)
+        var candidates = active.Keys.ToList();
+        foreach (var name in jumps.Keys)
+            if (_engine.ClientFor(name) is { } jc && !candidates.Contains(jc.Handle)) candidates.Add(jc.Handle);
+
+        foreach (var client in candidates)
         {
             if (done.Contains(client)) continue;
             var run = _engine.StackRun(client);
-            var attacked = run?.Where(r => active.ContainsKey(r.Handle)).ToList();
-            // Not stacked, or only the Active client is attacked: as before, no tags.
-            if (run == null || attacked == null || attacked.Count == 0 || (attacked.Count == 1 && attacked[0].Handle == run[0].Handle))
+            if (run == null)
             {
-                plans.Add(new Plan(client, effects, Array.Empty<CombatTag>(), false));
+                // Not stacked: a plain border if it's attacked; a system change isn't shown (the client is in view).
+                if (active.TryGetValue(client, out var own)) plans.Add(new Plan(client, own, Array.Empty<CombatTag>(), false, $"client:{client}"));
                 continue;
             }
             foreach (var r in run) done.Add(r.Handle);
+            var attacked = run.Where(r => active.ContainsKey(r.Handle)).ToList();
+            // System changes count only behind the Active client (the Active one is in view).
+            var jumped = run.Skip(1).Where(r => jumps.ContainsKey(r.Name)).Select(r => r.Handle).ToHashSet();
+            if (jumped.Count == 0 && attacked.All(a => a.Handle == run[0].Handle))
+            {
+                // Only the Active client attacked: as before, no tags.
+                foreach (var a in attacked) plans.Add(new Plan(a.Handle, active[a.Handle], Array.Empty<CombatTag>(), false, StackSlot(run)));
+                continue;
+            }
             bool turns = attacked.Count > 1;
             int current = turns ? (int)(elapsedMs / turnMs) % attacked.Count : 0;
-            var tags = attacked.Select((a, i) =>
-            {
-                int away = run.ToList().FindIndex(r => r.Handle == a.Handle);
-                var fx = CombatEffects.All.Where(active[a.Handle].Contains).ToList();
-                return new CombatTag($"{a.Name} · {(away == 0 ? "Active" : $"{away} away")}",
-                    // Every attacked character's tag is filled with its own top effect, turn or not.
-                    fx.Count > 0 ? fx[0] : null,
-                    showNames ? fx : Array.Empty<CombatEffect>(),
-                    turns && i != current);
-            }).ToList();
-            plans.Add(new Plan(run[0].Handle, active[attacked[current].Handle], tags, turns));
+            var tags = run.Select((r, away) => (r, away))
+                .Where(x => active.ContainsKey(x.r.Handle) || jumped.Contains(x.r.Handle))
+                .Select(x =>
+                {
+                    var fx = active.TryGetValue(x.r.Handle, out var set)
+                        ? CombatEffects.All.Where(set.Contains).ToList() : new List<CombatEffect>();
+                    int turn = attacked.FindIndex(a => a.Handle == x.r.Handle);
+                    string? jump = jumped.Contains(x.r.Handle) && jumps.TryGetValue(x.r.Name, out var j)
+                        ? (jumpFrom && !string.IsNullOrEmpty(j.From) ? $"{j.From} → {j.To}" : $"→ {j.To}") : null;
+                    return new CombatTag($"{_store.Settings.DisplayName(x.r.Name)} · {(x.away == 0 ? "Active" : $"{x.away} away")}",
+                        // Every attacked character's tag is filled with its own top effect, turn or not.
+                        fx.Count > 0 ? fx[0] : null,
+                        showNames ? fx : Array.Empty<CombatEffect>(),
+                        turns && turn >= 0 && turn != current,
+                        jump);
+                }).ToList();
+            // Just cycled to a client that has no tag of its own: name it first, so it's clear who's in front.
+            if (_cycled is { } cyc && cyc.Client == run[0].Handle && DateTime.UtcNow < cyc.Until
+                && !active.ContainsKey(run[0].Handle) && !jumped.Contains(run[0].Handle))
+                tags.Insert(0, new CombatTag($"{_store.Settings.DisplayName(run[0].Name)} · Active", null, Array.Empty<CombatEffect>(), false, White: true));
+            var effects = attacked.Count > 0 ? active[attacked[current].Handle] : new HashSet<CombatEffect>();
+            plans.Add(new Plan(run[0].Handle, effects, tags, turns, StackSlot(run)));
+        }
+
+        // Just cycled to: "Name · Active" over that client, unless an alert there already names who's Active.
+        if (_cycled is { } cy)
+        {
+            if (DateTime.UtcNow >= cy.Until || !_store.Settings.CycleShowsActive) _cycled = null;
+            else if (plans.All(p => p.Client != cy.Client))
+                plans.Add(new Plan(cy.Client, new HashSet<CombatEffect>(),
+                    [new CombatTag($"{_store.Settings.DisplayName(cy.Name)} · Active", null, Array.Empty<CombatEffect>(), false, White: true)], false,
+                    SlotOf(cy.Client)));
         }
         return plans;
     }
@@ -100,14 +163,25 @@ internal sealed class CombatOverlays : IDisposable
         int period = s.FlashMs;
         double elapsed = (DateTime.UtcNow - _flashStart).TotalMilliseconds;
         bool hot = period == 0 || elapsed % period < Math.Min(300, period / 3.0);
-        var plans = Plans(active, (DateTime.UtcNow - _turnClock).TotalMilliseconds, period == 0 ? 1500 : period, s.ShowNames || testing);
+        var plans = Plans(active, s.StackJumps ? _combat.Jumps : new Dictionary<string, JumpNote>(),
+            (DateTime.UtcNow - _turnClock).TotalMilliseconds, period == 0 ? 1500 : period, s.ShowNames || testing, s.StackJumpFrom);
 
-        foreach (var gone in _windows.Keys.Where(k => plans.All(p => p.Client != k)).ToList())
+#if DEBUG
+        LastPlans = plans.Select(p => (p.Effects, p.Tags)).ToList();
+        if (LandMark.Demo.DemoMode.Active)
+        {
+            if (plans.Count == 0) _timer.Stop();
+            else if (!_timer.IsEnabled) _timer.Start();
+            return;
+        }
+#endif
+        var needed = plans.Select(p => p.Slot).ToHashSet();
+        foreach (var gone in _windows.Keys.Where(k => !needed.Contains(k)).ToList())
         {
             _windows[gone].Close();
             _windows.Remove(gone);
         }
-        if (active.Count == 0) { _timer.Stop(); return; }
+        if (plans.Count == 0) { _timer.Stop(); return; }
         if (!_timer.IsEnabled) _timer.Start();
 
         foreach (var plan in plans)
@@ -116,15 +190,15 @@ internal sealed class CombatOverlays : IDisposable
             var effects = plan.Effects;
             if (!_os.Exists(client) || _os.IsMinimized(client))
             {
-                if (_windows.TryGetValue(client, out var hidden)) hidden.Hide();
+                if (_windows.TryGetValue(plan.Slot, out var hidden)) hidden.Hide();
                 continue;
             }
             var rect = _os.GetVisibleRect(client) ?? _os.GetRect(client);
             if (rect.Width < 50 || rect.Height < 50) continue;
-            if (!_windows.TryGetValue(client, out var win))
+            if (!_windows.TryGetValue(plan.Slot, out var win))
             {
                 win = new OverlayWindow(_os);
-                _windows[client] = win;
+                _windows[plan.Slot] = win;
             }
             var b = win.Border;
             b.Zones = BorderZones.For(effects, s.SpareEdges, layout);

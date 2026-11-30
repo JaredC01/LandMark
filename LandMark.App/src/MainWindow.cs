@@ -62,7 +62,7 @@ internal sealed partial class MainWindow : Window, IDragHost
     private readonly Grid _settingsView = new() { ColumnDefinitions = new ColumnDefinitions("180,*"), IsVisible = false };
     private readonly StackPanel _settingsNav = new() { Spacing = 1, Margin = new Thickness(6, 12, 6, 6) };
     private readonly TextBlock _settingsTitle = new();
-    private readonly Control[] _sections = new Control[5];
+    private readonly Control[] _sections = new Control[6];
     private readonly TextBlock _settingsNote = new();
     private readonly TextBlock _applyText = new();
     private int _section;
@@ -79,7 +79,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         _store = store;
         _engine = engine;
         _app = app;
-        _canvas = new MonitorCanvas(engine) { Margin = new Thickness(0, 6, 0, 0) };
+        _canvas = new MonitorCanvas(engine) { Margin = new Thickness(0, 6, 0, 0), Display = n => _store.Settings.DisplayName(n) };
 
         Title = "LandMark";
         Icon = app.WindowIcon;
@@ -412,7 +412,7 @@ internal sealed partial class MainWindow : Window, IDragHost
             Bullet("Which combat alerts each character gets in this layout. Click a square to turn one on or off."),
             Bullet("Turning off Incoming Damage suits a character that's meant to take hits, like a ratting or mining alt."),
             Bullet(Pieces(Plain("An effect unticked in Watch for never shows, whatever is set here. "),
-                Link("Combat alerts settings", () => ShowSettings(3), "Opens Settings › Combat alerts."), Plain("."))));
+                Link("Combat alerts settings", () => ShowSettings(4), "Opens Settings › Combat alerts."), Plain("."))));
         _combatInfo.IsVisible = _store.Settings.CombatAlerts.Enabled;
         _stackInfo = InfoBox("Stack",
             Bullet("Characters with the same spot on a monitor share it as a stack, numbered on each spot. 1 is in front after applying a layout."),
@@ -552,7 +552,7 @@ internal sealed partial class MainWindow : Window, IDragHost
 
     // ───────────────────────────── Settings page ─────────────────────────────
 
-    private static readonly string[] SectionNames = { "General", "Layouts & windows", "Client audio", "Combat alerts", "About" };
+    private static readonly string[] SectionNames = { "General", "Layouts & windows", "Characters", "Client audio", "Combat alerts", "About" };
 
     /// <summary>
     /// The Settings page, shown in place of the layout page by ⚙ Settings (and Settings… ⌘, on a Mac): the
@@ -562,9 +562,10 @@ internal sealed partial class MainWindow : Window, IDragHost
     {
         _sections[0] = BuildGeneralSettings();
         _sections[1] = BuildLayoutSettings();
-        _sections[2] = BuildAudioSettings();
-        _sections[3] = BuildCombatSettings();
-        _sections[4] = BuildAbout();
+        _sections[CharactersSection] = BuildCharacterSettings();
+        _sections[3] = BuildAudioSettings();
+        _sections[4] = BuildCombatSettings();
+        _sections[5] = BuildAbout();
 
         var heading = new TextBlock { Text = "Settings", Foreground = Palette.Muted, FontSize = Palette.FontSize - 1, Margin = new Thickness(12, 0, 0, 6) };
         _settingsNav.Children.Add(heading);
@@ -620,10 +621,11 @@ internal sealed partial class MainWindow : Window, IDragHost
         _settingsTitle.Text = SectionNames[_section];
     }
 
-    /// <summary>Shows the Settings page at a section (0 General, 1 Layouts &amp; windows, 2 Client audio, 3 Combat alerts, 4 About).</summary>
+    /// <summary>Shows the Settings page at a section (0 General, 1 Layouts &amp; windows, 2 Characters, 3 Client audio, 4 Combat alerts, 5 About).</summary>
     public void ShowSettings(int section = -1)
     {
         if (section >= 0) _section = Math.Clamp(section, 0, SectionNames.Length - 1);
+        if (_section == CharactersSection) RefreshCharacterSettings();
         _settingsNote.Text = "";
         UpdateSettingsNav();
         _layoutList.SettingsOpen = true;
@@ -704,6 +706,16 @@ internal sealed partial class MainWindow : Window, IDragHost
                 HotkeyRow(HotkeyAction.CycleStack, _cycleHotkey),
                 HotkeyNote("Brings the next client in a stack to the front and gives it focus, in the stack's order."),
                 HotkeyNote("It works on the stack of the client you are in, or the stack under the mouse pointer."),
+                new Border
+                {
+                    Margin = new Thickness(SettingLabelWidth + 8, 4, 0, 0),
+                    Child = Check("Show who's in front after cycling", _store.Settings.CycleShowsActive, on =>
+                    {
+                        _store.Settings.CycleShowsActive = on;
+                        _store.Save();
+                    }),
+                },
+                HotkeyNote("A white bubble at the top of the client names who's now in front, for a moment."),
             },
         };
 
@@ -1064,6 +1076,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         RefreshCombat();
         RefreshRestartNote();
         RefreshNotes();
+        if (_settingsView.IsVisible && _section == CharactersSection) RefreshCharacterSettings();
         UpdateSizing();
         _canvas.Highlight = _highlight;
         _canvas.InvalidateVisual();
@@ -1286,7 +1299,8 @@ internal sealed partial class MainWindow : Window, IDragHost
             Audio: BuildAudio(name),
             Combat: BuildCombat(name),
             StackIndex: stackIndex,
-            StackCount: stack?.Count ?? 0);
+            StackCount: stack?.Count ?? 0,
+            Nickname: _store.Settings.NicknameInUse(name));
     }
 
     private CombatRow? BuildCombat(string name)
@@ -1365,7 +1379,7 @@ internal sealed partial class MainWindow : Window, IDragHost
     {
         _dragging = true;
         _dragNames = names;
-        _ghost.Child = new TextBlock { Text = names.Count == 1 ? names[0] : $"{names.Count} characters", Foreground = Palette.AccentText };
+        _ghost.Child = new TextBlock { Text = names.Count == 1 ? _store.Settings.DisplayName(names[0]) : $"{names.Count} characters", Foreground = Palette.AccentText };
         _ghost.IsVisible = true;
         _dragFullOnly = names.Count > 0 && names.All(_engine.AlwaysFull);
         _canvas.DragNames = names;
@@ -1508,6 +1522,9 @@ internal sealed partial class MainWindow : Window, IDragHost
                 int to = action == "stack-front" ? 0 : action == "stack-up" ? at - 1 : at + 1;
                 if (_engine.MoveInStack(name, to) is { } moved) SetNote(moved);
                 break;
+            case "nickname":
+                ShowNickname(name);
+                break;
             case "forget":
                 if (await Dialogs.ConfirmAsync(this, $"Forget {name}? It's removed from the list and from every layout. It comes back if it logs in again."))
                 {
@@ -1533,7 +1550,7 @@ internal sealed partial class MainWindow : Window, IDragHost
             SetNote("No EVE clients are running.");
             return;
         }
-        var chosen = await Dialogs.CloseClientsAsync(this, running);
+        var chosen = await Dialogs.CloseClientsAsync(this, running, _store.Settings.DisplayName);
         if (chosen is { Count: > 0 }) SetNote(_engine.CloseClients(chosen));
     }
 

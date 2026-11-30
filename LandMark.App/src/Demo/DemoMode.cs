@@ -94,7 +94,7 @@ internal sealed class DemoPlatform : IWindowPlatform
 
     private readonly Dictionary<nint, Client> _clients = new();
     private readonly List<MonitorInfo> _monitors;
-    private readonly uint _focusedPid;
+    private uint _focusedPid;
     private static bool Mac => PlatformFactory.IsMac;
 
     public DemoPlatform()
@@ -170,8 +170,22 @@ internal sealed class DemoPlatform : IWindowPlatform
     public void Minimize(nint window, ClientMode mode) { if (_clients.TryGetValue(window, out var c)) c.Minimized = true; }
     public void Restore(nint window) { if (_clients.TryGetValue(window, out var c)) c.Minimized = false; }
     public void Raise(nint window) { }
-    public bool Focus(nint window) => true;
-    public void FocusSoon(nint window) { }
+    // Pretend focus follows LandMark's own focus calls, as a real window would.
+    public bool Focus(nint window)
+    {
+        if (_clients.TryGetValue(window, out var c)) _focusedPid = c.Pid;
+        return true;
+    }
+    public void FocusSoon(nint window) => Focus(window);
+
+    /// <summary>Puts pretend focus in a demo character's client (pipe command demo-focus).</summary>
+    public bool FocusCharacter(string name)
+    {
+        var hit = _clients.Values.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (hit == null) return false;
+        _focusedPid = hit.Pid;
+        return true;
+    }
     public void RequestClose(nint window) { }
     public IReadOnlyList<CoveringWindow> WindowsAbove(nint window) => [];
     public string Describe(nint window) => Title(window);
