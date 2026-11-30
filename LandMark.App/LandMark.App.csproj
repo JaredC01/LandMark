@@ -1,0 +1,68 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    LandMark's app: one Avalonia UI for Windows and macOS on top of LandMark.Core.
+    Windows build: -f net10.0-windows10.0.19041.0 (uses LandMark.Platform.Windows).
+    macOS build:   -f net10.0 (uses LandMark.Platform.Mac).
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFrameworks>net10.0;net10.0-windows10.0.19041.0</TargetFrameworks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>LandMark</AssemblyName>
+    <RootNamespace>LandMark</RootNamespace>
+    <Version>0.1.0</Version>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <InformationalVersion>0.1.0</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>LandMark</Product>
+    <Description>Bookmark your clients. Land at zero every launch. A window manager for EVE Online.</Description>
+    <Copyright>LandMark</Copyright>
+    <!-- Lets the Mac compile-check the Windows target. -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="$(TargetFramework.Contains('-windows'))">
+    <!-- Windows notifications (Microsoft.Toolkit.Uwp.Notifications) use classic COM interop to find the
+         app's ID and register the Assign / Dismiss activator. With it off, every notification fails with
+         "Failed to register notification activator". Keep it on for Windows. -->
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <DefineConstants>$(DefineConstants);WINDOWS</DefineConstants>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <ApplicationIcon>..\assets\LandMark.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.Drawing" Alias="SD" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.1.5" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.5" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.5" />
+    <!-- Color pickers in Settings › Combat alerts. -->
+    <PackageReference Include="Avalonia.Controls.ColorPicker" Version="12.1.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LandMark.Core\LandMark.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="$(TargetFramework.Contains('-windows'))">
+    <ProjectReference Include="..\LandMark.Platform.Windows\LandMark.Platform.Windows.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="!$(TargetFramework.Contains('-windows'))">
+    <ProjectReference Include="..\LandMark.Platform.Mac\LandMark.Platform.Mac.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\assets\LandMark.ico" LogicalName="LandMark.ico" />
+    <EmbeddedResource Include="..\assets\LandMarkPaused.ico" LogicalName="LandMarkPaused.ico" />
+    <EmbeddedResource Include="..\assets\LandMark.png" LogicalName="LandMark.png" />
+  </ItemGroup>
+
+</Project>

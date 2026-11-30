@@ -1,0 +1,646 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Primitives;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using LandMark.Platform;
+
+namespace LandMark;
+
+/// <summary>
+/// The running LandMark: engine, tray / menu bar icon, command channel, and the main window.
+/// (The WinForms app's TrayApp, on Avalonia.)
+/// </summary>
+internal sealed class App : Application
+{
+    private SettingsStore _store = null!;
+    private Engine _engine = null!;
+    private IClassicDesktopStyleApplicationLifetime _desktop = null!;
+    private TrayIcon? _tray;
+    private WindowIcon? _trayIcon, _pausedIcon;
+    private MainWindow? _window;
+    private string _menuSignature = "";
+    private bool _closedHintShown;
+    private bool _exiting;
+    private readonly CancellationTokenSource _channelCts = new();
+
+    public IWindowPlatform Windows { get; private set; } = null!;
+    public IAppShell Shell { get; private set; } = null!;
+    public LandMark.Audio.AudioService Audio { get; private set; } = null!;
+    public LandMark.Combat.CombatService Combat { get; private set; } = null!;
+    public CombatOverlays Overlays { get; private set; } = null!;
+    public WindowIcon? WindowIcon { get; private set; }
+
+    /// <summary>True once the system has switched between light and dark since LandMark started.</summary>
+    public bool SystemThemeChangedWhileRunning { get; private set; }
+
+    private static bool Mac => PlatformFactory.IsMac;
+
+    // ───────────────────────────── Startup ─────────────────────────────
+
+    public override void Initialize()
+    {
+        Name = "LandMark";
+        _store = Program.Launch.Store;
+        // The color mode is decided once per start, like the WinForms app.
+        Palette.Init(ResolveDark(_store.Settings.Appearance));
+        RequestedThemeVariant = Palette.IsDark ? ThemeVariant.Dark : ThemeVariant.Light;
+        // Built-in controls (checkboxes, focus lines, dropdown highlights) use LandMark's blue,
+        // not the OS accent, so they match everything LandMark draws itself.
+        var fluent = new Avalonia.Themes.Fluent.FluentTheme();
+        fluent.Palettes[ThemeVariant.Light] = new Avalonia.Themes.Fluent.ColorPaletteResources { Accent = Palette.AccentBorderColor };
+        fluent.Palettes[ThemeVariant.Dark] = new Avalonia.Themes.Fluent.ColorPaletteResources { Accent = Palette.AccentBorderColor };
+        Styles.Add(fluent);
+        // The color pickers in Settings › Combat alerts.
+        Styles.Add(new Avalonia.Markup.Xaml.Styling.StyleInclude(new Uri("avares://LandMark/"))
+        {
+            Source = new Uri("avares://Avalonia.Controls.ColorPicker/Themes/Fluent/Fluent.xaml"),
+        });
+
+        // Menus LandMark draws (Windows tray menu, layout list ⋮, character right-click) at the systems' standard
+        // menu size: 22 px rows in the UI font (9 pt on Windows, 13 pt on a Mac), like the WinForms app
+        // and native macOS menus. Fluent's default is 30 px rows in 14 px. The Mac menu bar menu is
+        // native and isn't affected.
+        Styles.Add(new Style(x => x.OfType<MenuItem>())
+        {
+            Setters =
+            {
+                new Setter(TemplatedControl.FontSizeProperty, Palette.FontSize),
+                new Setter(TemplatedControl.PaddingProperty, new Thickness(10, 0)),
+                new Setter(Layoutable.MinHeightProperty, 22.0),
+                new Setter(Layoutable.HeightProperty, 22.0),
+            },
+        });
+        // Fluent draws the check mark / radio dot at a fixed 16 px, too big for 22 px rows. Keep this an
+        // immutable TransformOperations: a shared ScaleTransform instance made the check mark disappear.
+        Styles.Add(new Style(x => x.OfType<MenuItem>().Template().OfType<ContentControl>().Name("PART_ToggleIconPresenter"))
+        {
+            Setters = { new Setter(Visual.RenderTransformProperty, Avalonia.Media.Transformation.TransformOperations.Parse("scale(0.7)")) },
+        });
+    }
+
+    public bool SystemPrefersDark =>
+        PlatformSettings?.GetColorValues().ThemeVariant == PlatformThemeVariant.Dark;
+
+    /// <summary>Whether the given appearance setting results in dark mode right now.</summary>
+    public bool ResolveDark(AppearanceMode mode) =>
+        mode == AppearanceMode.Dark || (mode == AppearanceMode.System && SystemPrefersDark);
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        base.OnFrameworkInitializationCompleted();
+        if (ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime desktop) return;
+        _desktop = desktop;
+        desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        desktop.Exit += (_, _) => Cleanup();
+
+        Log.Write($"LandMark {AppInfo.FullVersion} started on {System.Runtime.InteropServices.RuntimeInformation.OSDescription}");
+        LoadIcons();
+
+#if DEBUG
+        if (LandMark.Demo.DemoMode.Active)
+        {
+            Windows = new LandMark.Demo.DemoPlatform();
+            Shell = new LandMark.Demo.DemoShell();
+        }
+        else
+#endif
+        {
+            Windows = PlatformFactory.CreateWindows();
+            Shell = PlatformFactory.CreateShell();
+        }
+        _engine = new Engine(_store, Windows, new AvaloniaScheduler());
+        _engine.Changed += () =>
+        {
+            _window?.RequestRefresh();
+            UpdateTray();
+        };
+        _engine.NewCharacter += OnNewCharacter;
+        _engine.Status += OnStatus;
+
+        Shell.DisplaysChanged += _engine.OnDisplayChanged;
+        Shell.WorkAreaChanged += _engine.OnWorkAreaChanged;
+        Shell.HotkeyPressed += action =>
+        {
+            if (action == HotkeyAction.CycleStack) _engine.CycleStack();
+            else _engine.ApplyLayout();
+        };
+        Shell.NotificationActivated += name =>
+        {
+            if (name == null) ShowMainWindow();
+            else AssignFromNotification(name);
+        };
+        if (PlatformSettings != null) PlatformSettings.ColorValuesChanged += (_, _) => OnSystemThemeChanged();
+        Shell.Start();
+
+        // macOS has no installer to ask about opening at login, so it starts off there.
+        if (Mac && _store.IsFirstRun)
+        {
+            _store.Settings.StartWithWindows = false;
+            _store.Save();
+        }
+        if (Shell.TakeInstallerStartChoice() is { } choice)
+        {
+            _store.Settings.StartWithWindows = choice;
+            _store.Save();
+        }
+        Shell.SetStartAtLogin(_store.Settings.StartWithWindows);
+        if (_store.Settings.ReapplyHotkey is { } hk && !Shell.SetHotkey(HotkeyAction.Reapply, hk))
+            OnStatus($"Your Reapply layout hotkey ({hk.Display}) couldn't be registered because another app is using it.", true);
+        if (_store.Settings.CycleHotkey is { } ck && !Shell.SetHotkey(HotkeyAction.CycleStack, ck))
+            OnStatus($"Your Cycle stacked clients hotkey ({ck.Display}) couldn't be registered because another app is using it.", true);
+
+        // macOS asks once for Accessibility permission; the window shows a reminder until it's granted.
+        Shell.HasWindowAccess(prompt: true);
+
+        _engine.Start();
+        // Client audio (off by default). Also puts back any client left on VB-Cable by a crash.
+#if DEBUG
+        LandMark.Platform.IClientAudioPlatform audioPlatform = LandMark.Demo.DemoMode.Active ? new LandMark.Demo.DemoAudio() : PlatformFactory.CreateAudio();
+#else
+        var audioPlatform = PlatformFactory.CreateAudio();
+#endif
+        Audio = new LandMark.Audio.AudioService(_store, _engine, Windows, audioPlatform, new AvaloniaScheduler());
+        Audio.Changed += () => _window?.RequestRefresh();
+        Audio.Start();
+        // Combat alerts (off by default): borders around clients the game logs show under attack.
+        Combat = new LandMark.Combat.CombatService(_store, _engine, Windows, new AvaloniaScheduler());
+        Overlays = new CombatOverlays(Combat, Windows, _store, _engine);
+        Combat.Start();
+        CreateTray();
+        if (Mac) CreateAppMenu();
+
+        // Local command channel for command-line copies and the Macro Deck plugin.
+        CommandChannel.StartServer(HandleChannelRequest, _channelCts.Token);
+        if (Program.Launch.Command is { } startup)
+        {
+            startup.Notify = true;
+            _engine.Delay(1500, () => Execute(startup));
+        }
+
+        if (!Program.Launch.TrayOnly || _store.IsFirstRun) ShowMainWindow();
+        else Shell.SetShownInDock(false);
+    }
+
+    // ───────────────────────────── Icons and tray ─────────────────────────────
+
+    private static Stream Resource(string name) =>
+        typeof(App).Assembly.GetManifestResourceStream(name) ?? throw new InvalidOperationException($"Missing resource {name}");
+
+    private void LoadIcons()
+    {
+        // Windows: the .ico, so the title bar and taskbar get the sizes drawn for them (16, 20, 24, 32…). From the
+        // 256 px PNG, Windows shrinks it itself and the small sizes turn to mush (found 2026-11-25 with the new icon).
+        if (Mac) { using (var png = Resource("LandMark.png")) WindowIcon = new WindowIcon(new Bitmap(png)); }
+        else { using (var ico = Resource("LandMark.ico")) WindowIcon = new WindowIcon(ico); }
+        if (Mac)
+        {
+            // One-color menu bar icons (macOS tints them to match the menu bar).
+            _trayIcon = MenuBarIcons.Running();
+            _pausedIcon = MenuBarIcons.Paused();
+        }
+        else
+        {
+            using (var ico = Resource("LandMark.ico")) _trayIcon = new WindowIcon(ico);
+            using (var ico = Resource("LandMarkPaused.ico")) _pausedIcon = new WindowIcon(ico);
+        }
+    }
+
+    private void CreateTray()
+    {
+        // Icon, tooltip and menu must be set before the icon is attached: Avalonia's macOS tray code
+        // can't take a missing tooltip.
+        _tray = new TrayIcon { IsVisible = true, ToolTipText = "LandMark" };
+        if (Mac) MacOSProperties.SetIsTemplateIcon(_tray, true);
+        _tray.Clicked += (_, _) => { if (!Mac) ShowMainWindow(); };
+        UpdateTray();
+        TrayIcon.SetIcons(this, new TrayIcons { _tray });
+        Log.Write($"Tray icon attached (icon {(_tray.Icon == null ? "missing" : "set")}, visible {_tray.IsVisible}).");
+    }
+
+    /// <summary>
+    /// macOS: Settings… (⌘,) in the LandMark app menu, the standard place for it. The app menu shows while
+    /// LandMark's window is open (LandMark has a Dock icon then).
+    /// </summary>
+    private void CreateAppMenu()
+    {
+        // Avalonia sets up its default app menu (just "About Avalonia") before LandMark starts, and keeps showing
+        // that menu object: replacing it with SetMenu didn't take (seen on the Mac, 2026-11-09). So change its
+        // items instead. macOS adds Services, Hide, Hide Others, Show All and Quit itself.
+        var menu = NativeMenu.GetMenu(this);
+        if (menu == null) NativeMenu.SetMenu(this, menu = new NativeMenu());
+        var about = new NativeMenuItem("About LandMark");
+        about.Click += (_, _) => ShowSettings(4);
+        var settings = new NativeMenuItem("Settings…") { Gesture = new Avalonia.Input.KeyGesture(Avalonia.Input.Key.OemComma, Avalonia.Input.KeyModifiers.Meta) };
+        settings.Click += (_, _) => ShowSettings();
+        menu.Items.Clear();
+        menu.Items.Add(about);
+        menu.Items.Add(new NativeMenuItemSeparator());
+        menu.Items.Add(settings);
+        // Quit LandMark ⌘Q, as in every Mac app (the same as Quit LandMark in the menu bar menu).
+        var quit = new NativeMenuItem("Quit LandMark") { Gesture = new Avalonia.Input.KeyGesture(Avalonia.Input.Key.Q, Avalonia.Input.KeyModifiers.Meta) };
+        quit.Click += (_, _) => ExitApp();
+        menu.Items.Add(new NativeMenuItemSeparator());
+        menu.Items.Add(quit);
+    }
+
+    /// <summary>Opens LandMark's window on its Settings page.</summary>
+    public void ShowSettings(int section = -1)
+    {
+        ShowMainWindow();
+        _window?.ShowSettings(section);
+    }
+
+    /// <summary>Updates the icon, tooltip and menu (the menu is rebuilt only when what it shows changed).</summary>
+    private void UpdateTray()
+    {
+        if (_tray == null) return;
+        bool paused = _store.Settings.Paused;
+        _tray.Icon = paused ? _pausedIcon : _trayIcon;
+        _tray.ToolTipText = paused ? "LandMark (paused)" : $"LandMark: {AppInfo.Tagline}";
+
+        var signature = $"{_store.Settings.ActiveLayout}|{paused}|{string.Join("|", _engine.OrderedLayouts().Select(l => l.Name))}"
+                        + $"|{string.Join("|", _engine.SkippedInActiveLayout())}";
+        if (signature == _menuSignature) return;
+        _menuSignature = signature;
+        // Fill the same menu instead of assigning a new one: on macOS, Avalonia throws "The menu being
+        // updated does not match" when a tray icon's menu is replaced after it's attached.
+        if (_tray.Menu is not { } menu) _tray.Menu = menu = new NativeMenu();
+        FillMenu(menu);
+    }
+
+    private void FillMenu(NativeMenu menu)
+    {
+        static NativeMenuItem Item(string header, Action click)
+        {
+            var item = new NativeMenuItem(header);
+            item.Click += (_, _) => click();
+            return item;
+        }
+
+        // Sections, with lines between them (same on Windows and macOS):
+        // Open · Reapply · Show All / Hide All (+ who's skipped) · Close All Clients… · Load layout / Pause · Exit
+        menu.Items.Clear();
+        menu.Items.Add(Item("Open LandMark", ShowMainWindow));
+        menu.Items.Add(new NativeMenuItemSeparator());
+        menu.Items.Add(Item($"Reapply \"{_store.Active.Name}\"", () => _engine.ApplyLayout()));
+        menu.Items.Add(new NativeMenuItemSeparator());
+        menu.Items.Add(Item("Show All", () => _engine.RestoreAll()));
+        menu.Items.Add(Item("Hide All", () => _engine.MinimizeAll()));
+        if (SkippedLine(_engine.SkippedInActiveLayout()) is { } skipped)
+            menu.Items.Add(new NativeMenuItem(skipped) { IsEnabled = false });
+        menu.Items.Add(new NativeMenuItemSeparator());
+        menu.Items.Add(Item("Close All Clients…", () => _ = CloseAllFromMenuAsync()));
+        menu.Items.Add(new NativeMenuItemSeparator());
+
+        var load = new NativeMenu();
+        foreach (var layout in _engine.OrderedLayouts())
+        {
+            var name = layout.Name;
+            // Loading from the menu switches to the layout and applies it right away.
+            var item = Item(name, () => _engine.LoadLayout(name));
+            item.ToggleType = MenuItemToggleType.Radio;
+            item.IsChecked = name == _store.Settings.ActiveLayout;
+            load.Items.Add(item);
+        }
+        menu.Items.Add(new NativeMenuItem("Load layout") { Menu = load });
+
+        var pause = Item("Pause auto-placement", () => SetPaused(!_store.Settings.Paused));
+        pause.ToggleType = MenuItemToggleType.CheckBox;
+        pause.IsChecked = _store.Settings.Paused;
+        menu.Items.Add(pause);
+        menu.Items.Add(new NativeMenuItemSeparator());
+        menu.Items.Add(Item(Mac ? "Quit LandMark" : "Exit", ExitApp));
+    }
+
+    /// <summary>
+    /// The grey line under Show All / Hide All: who the active layout skips, kept to one short line
+    /// (the first name, then "+ n more"). Null when nobody is skipped.
+    /// </summary>
+    internal static string? SkippedLine(IReadOnlyList<string> skipped) => skipped.Count switch
+    {
+        0 => null,
+        1 => $"Skipped in this layout: {skipped[0]}",
+        _ => $"Skipped in this layout: {skipped[0]} + {skipped.Count - 1} more",
+    };
+
+    private async Task CloseAllFromMenuAsync()
+    {
+        var running = _engine.RunningClients();
+        if (running.Count == 0) return;
+        var chosen = await Dialogs.CloseClientsAsync(_window is { IsVisible: true } w ? w : null, running);
+        if (chosen is { Count: > 0 }) _engine.CloseClients(chosen);
+    }
+
+    private string SetPaused(bool paused)
+    {
+        _store.Settings.Paused = paused;
+        _store.Save();
+        UpdateTray();
+        var message = paused
+            ? "Auto-placement paused. New logins won't be moved until you resume."
+            : "Auto-placement resumed.";
+        OnStatus(message, false);
+        _engine.NotifyChanged();
+        return message;
+    }
+
+    // ───────────────────────────── Commands ─────────────────────────────
+
+    /// <summary>Called on the channel's background thread; runs the command on the UI thread.</summary>
+    private CommandResponse HandleChannelRequest(CommandRequest request)
+    {
+        if (_exiting) return new CommandResponse { Ok = false, Message = "LandMark is closing." };
+        try
+        {
+            return Dispatcher.UIThread.Invoke(() => Execute(request));
+        }
+        catch (Exception ex)
+        {
+            Log.Write(ex);
+            return new CommandResponse { Ok = false, Message = "LandMark couldn't run that command." };
+        }
+    }
+
+    /// <summary>Runs a command from the command line or the Macro Deck plugin.</summary>
+    private CommandResponse Execute(CommandRequest request)
+    {
+        bool ok = true;
+        string message;
+        var names = _engine.OrderedLayouts().Select(l => l.Name).ToList();
+
+        switch ((request.Command ?? "").Trim().ToLowerInvariant())
+        {
+            case "apply-layout":
+                var wanted = request.Layout?.Trim();
+                var layout = _store.Settings.Layouts.FirstOrDefault(l => string.Equals(l.Name, wanted, StringComparison.OrdinalIgnoreCase));
+                if (string.IsNullOrEmpty(wanted))
+                {
+                    ok = false;
+                    message = "No layout name was given.";
+                }
+                else if (layout == null)
+                {
+                    ok = false;
+                    message = $"There's no layout named \"{wanted}\". Your layouts: {string.Join(", ", names)}.";
+                }
+                else
+                {
+                    int moved = _engine.LoadLayout(layout.Name);
+                    message = $"\"{layout.Name}\" applied. {moved} client{(moved == 1 ? "" : "s")} moved.";
+                }
+                break;
+            case "reapply":
+                int count = _engine.ApplyLayout();
+                message = $"\"{_store.Active.Name}\" reapplied. {count} client{(count == 1 ? "" : "s")} moved.";
+                break;
+            case "pause":
+                message = SetPaused(true);
+                break;
+            case "resume":
+                message = SetPaused(false);
+                break;
+            case "toggle-pause":
+                message = SetPaused(!_store.Settings.Paused);
+                break;
+            case "status":
+                message = "LandMark is running.";
+                break;
+            case "snapshot":
+                // Developer aid: the window drawn to a PNG (path in "layout"), no OS permission needed.
+                ShowMainWindow();
+                var path = string.IsNullOrWhiteSpace(request.Layout) ? System.IO.Path.Combine(SettingsStore.Folder, "snapshot.png") : request.Layout!;
+                message = _window?.SaveSnapshot(path) ?? "The window isn't open.";
+                break;
+            case "settings":
+                // Opens the window on its Settings page (section number in "layout": 0 General … 3 About).
+                ShowSettings();
+                if (int.TryParse(request.Layout, out var section)) _window?.ShowSettings(section);
+                message = "Settings are open.";
+                break;
+            case "test-notification":
+                // Developer aid: a sample "New character seen" notification (name in "layout").
+                var who = string.IsNullOrWhiteSpace(request.Layout) ? "Test Character" : request.Layout!;
+                ok = Shell.Notify($"New character seen: {who}", "Its window was left where it is. Give it a spot to place it next time.", who);
+                message = ok ? "Notification sent." : "The notification couldn't be shown.";
+                break;
+#if DEBUG
+            case "demo-combat" when LandMark.Demo.DemoMode.Active:
+                message = LandMark.Demo.DemoCombat.Snapshot(request.Layout ?? System.IO.Path.Combine(SettingsStore.Folder, "combat.png"), _store.Settings.CombatAlerts);
+                break;
+#endif
+            case "combat-test":
+                // Same as Settings › Combat alerts › Test on my clients.
+                Combat.StartTest();
+                message = "Combat alert test started.";
+                break;
+            case "show":
+                ShowMainWindow();
+                message = "LandMark's window is open.";
+                break;
+            case "minimize-all":
+                message = _engine.MinimizeAll();
+                break;
+            case "restore-all":
+                message = _engine.RestoreAll();
+                break;
+            case "toggle-clients":
+                message = _engine.ToggleClients();
+                break;
+            case "cycle-stack":
+                message = _engine.CycleStack();
+                break;
+            case "close-clients":
+                // Macro Deck only (the plugin asks for a second press first); not on the command line.
+                // Closes just the named characters' clients, the same way as Close all clients…
+                var wantedChars = (request.Characters ?? new List<string>())
+                    .Select(c => c?.Trim() ?? "").Where(c => c.Length > 0).ToList();
+                if (wantedChars.Count == 0)
+                {
+                    ok = false;
+                    message = "No characters were chosen to close.";
+                    break;
+                }
+                var toClose = _engine.RunningClients()
+                    .Where(c => wantedChars.Contains(c.Name, StringComparer.OrdinalIgnoreCase))
+                    .ToList();
+                message = toClose.Count == 0
+                    ? $"{string.Join(", ", wantedChars)} {(wantedChars.Count == 1 ? "isn't" : "aren't")} running."
+                    : _engine.CloseClients(toClose);
+                break;
+            case "exit":
+                // Answer first, then close, so the caller (Setup) gets its reply.
+                message = "LandMark is closing.";
+                _engine.Delay(300, ExitApp);
+                break;
+            default:
+                ok = false;
+                message = $"LandMark doesn't know the command \"{request.Command}\".";
+                break;
+        }
+
+        if (!ok)
+        {
+            Log.Write($"Command failed: {message}");
+            if (request.Notify) OnStatus(message, true);
+        }
+
+        var summary = _engine.SummarizeClients();
+        return new CommandResponse
+        {
+            ClientState = summary.State,
+            ClientsInFront = summary.InFront,
+            ClientsBehind = summary.Behind,
+            ClientsMinimized = summary.Minimized,
+            Ok = ok,
+            Message = message,
+            Version = AppInfo.FullVersion,
+            ActiveLayout = _store.Active.Name,
+            Paused = _store.Settings.Paused,
+            // In the shared list order: the plugin's lists and Cycle / Next / Previous follow it.
+            Layouts = _engine.OrderedLayouts().Select(l => l.Name).ToList(),
+            RunningClients = _engine.Clients.Count(c => c.Character != null),
+            Characters = _store.Settings.Characters.ToList(),
+            RunningCharacters = _engine.Clients.Where(c => c.Character != null).Select(c => c.Character!)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+        };
+    }
+
+    // ───────────────────────────── Notifications and status ─────────────────────────────
+
+    private void OnNewCharacter(string name)
+    {
+        _window?.RequestRefresh();
+        if (!_store.Settings.NotifyNewCharacters) return;
+        Shell.Notify($"New character seen: {name}", "Its window was left where it is. Give it a spot to place it next time.", name);
+    }
+
+    private void OnStatus(string message, bool notify)
+    {
+        _window?.SetNote(message);
+        if (notify) Shell.Notify("LandMark", message);
+    }
+
+    private void OnSystemThemeChanged()
+    {
+        if (_store.Settings.Appearance != AppearanceMode.System) return;
+        if (SystemPrefersDark == Palette.IsDark) return;
+        SystemThemeChangedWhileRunning = true;
+        _window?.RefreshRestartNote();
+    }
+
+    private void AssignFromNotification(string name)
+    {
+        ShowMainWindow();
+        _window?.HighlightCharacter(name);
+    }
+
+    // ───────────────────────────── Window ─────────────────────────────
+
+    public void ShowMainWindow()
+    {
+        if (_exiting) return;
+        Shell.SetShownInDock(true);
+        if (_window == null)
+        {
+            _window = new MainWindow(_store, _engine, this);
+            _window.Closing += (_, e) => Log.Write($"Window closing ({e.CloseReason}, {(e.IsProgrammatic ? "by LandMark" : "by the user or the OS")}).");
+            _window.Closed += (_, _) =>
+            {
+                _window = null;
+                if (_exiting) return;
+                Shell.SetShownInDock(false);
+                if (_closedHintShown) return;
+                _closedHintShown = true;
+                Shell.Notify("LandMark is still running",
+                    Mac ? "It keeps placing your clients from the menu bar." : "It keeps placing your clients from the system tray.");
+            };
+            _window.Show();
+        }
+        else
+        {
+            if (_window.WindowState == WindowState.Minimized) _window.WindowState = WindowState.Normal;
+            _window.Show();
+        }
+        _window.Activate();
+    }
+
+    // ───────────────────────────── Hotkey ─────────────────────────────
+
+    /// <summary>The saved hotkey for an action, or null when it isn't set.</summary>
+    public HotkeySetting? SavedHotkey(HotkeyAction action) =>
+        action == HotkeyAction.CycleStack ? _store.Settings.CycleHotkey : _store.Settings.ReapplyHotkey;
+
+    /// <summary>Sets (or clears, with null) a hotkey and saves it. Returns false if another app owns it.</summary>
+    public bool TrySetHotkey(HotkeyAction action, HotkeySetting? hk)
+    {
+        if (!Shell.SetHotkey(action, hk)) return false;
+        if (action == HotkeyAction.CycleStack) _store.Settings.CycleHotkey = hk;
+        else _store.Settings.ReapplyHotkey = hk;
+        _store.Save();
+        return true;
+    }
+
+    /// <summary>Registers every saved hotkey again (after recording, which releases them all).</summary>
+    public void RestoreHotkeys()
+    {
+        foreach (var a in Enum.GetValues<HotkeyAction>()) Shell.SetHotkey(a, SavedHotkey(a));
+    }
+
+    // ───────────────────────────── Restart and exit ─────────────────────────────
+
+    /// <summary>Starts a fresh copy of LandMark and closes this one. EVE windows aren't touched.</summary>
+    public void Restart()
+    {
+        try
+        {
+            if (Environment.ProcessPath is not { } path) return;
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path, "--restart") { UseShellExecute = false });
+        }
+        catch (Exception ex)
+        {
+            Log.Write(ex);
+            _window?.SetNote(Mac
+                ? "LandMark couldn't restart itself. Quit it from the menu bar and open it again."
+                : "LandMark couldn't restart itself. Exit it from the tray and start it again.");
+            return;
+        }
+        ExitApp();
+    }
+
+    private void ExitApp()
+    {
+        if (_exiting) return;
+        _desktop.Shutdown();
+    }
+
+    private void Cleanup()
+    {
+        if (_exiting) return;
+        _exiting = true;
+        try
+        {
+            _channelCts.Cancel();
+            _window?.Close();
+            // Puts every client back on the default output before anything else closes.
+            Audio?.Dispose();
+            Overlays?.Dispose();
+            Combat?.Dispose();
+            _engine.Dispose();
+            Windows.Dispose();
+            Shell.ClearNotifications();
+            Shell.Dispose();
+            if (_tray != null) _tray.IsVisible = false;
+            _tray?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Log.Write(ex);
+        }
+    }
+}

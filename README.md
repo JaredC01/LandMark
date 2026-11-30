@@ -1,0 +1,122 @@
+<p align="center"><img src="assets/LandMark.png" width="128" alt="LandMark icon"></p>
+
+<h1 align="center">LandMark</h1>
+<p align="center"><b>Bookmark your clients. Land at zero every launch.</b><br>A window manager for EVE Online multiboxers, on Windows and macOS.</p>
+
+<p align="center"><img src="docs/images/main-window.png" width="820" alt="LandMark's main window with a PvP Layout: three monitors, a stack of two characters, and the character list"></p>
+
+LandMark remembers where each of your characters' EVE windows belongs and puts it there every time that character logs in. Save as many layouts as you like (a PvP Layout, a Mining Layout, a Trade Hub Layout) and switch between them with a simple click, a hotkey, or a [Macro Deck 3](https://github.com/Macro-Deck-App/Macro-Deck) plugin button.
+
+## What it does
+
+- **Layouts** – Drag characters onto your monitors: corners give quarters, edges give halves, the center gives full screen. Or click **Save client positions** to keep where your windows are right now. Each layout is saved and applied with a simple click.
+- **Placement on login** – When a character logs in, its window moves to its spot in the active layout. Pause it any time from the tray.
+- **Stacks** – Put several characters on the same spot and switch between them with the **Cycle stacked clients** hotkey, in the order you choose.
+- **Show All / Hide All** – Bring every client to the front or tuck them all away, with per-layout choices for who's included.
+- **Client audio** (optional) – Hear each client on its own side, set automatically by the monitor it's on or by hand per character (left, center or right). Shift a character's pitch so you can tell by ear which client is taking fire or warping, mute one, or make background clients quieter.
+- **Combat alerts** (optional) – A colored border lights up around a client when that character is under attack: damage, warp scrams, warp disruption, ECM jams, and energy neutralizers and nosferatu (neuts / nos) each have their own color and edge, so you know which client needs you without switching to it.
+- **Macro Deck 3 and the command line** – Apply layouts, show or hide clients, cycle stacks and more from a [Macro Deck 3](https://github.com/Macro-Deck-App/Macro-Deck) button deck or a script. The [LandMark Macro Deck plugin](https://github.com/JaredC01/LandMark-Macro-Deck-Plugin) is a separate download.
+
+## Screenshots
+
+| | |
+|:---:|:---:|
+| <img src="docs/images/mining-layout.png" width="400" alt="A Mining Layout"><br>A Mining Layout, sorted by monitor | <img src="docs/images/combat-settings.png" width="400" alt="Combat alert settings"><br>Combat alerts: colors, edges and a color-blindness check |
+| <img src="docs/images/client-audio.png" width="400" alt="Client audio settings"><br>Client audio | <img src="docs/images/hotkeys.png" width="400" alt="Hotkey settings"><br>Hotkeys: Reapply layout and Cycle stacked clients |
+
+<sub>Screenshots use made-up characters and layouts.</sub>
+
+## Windows and macOS
+
+LandMark looks and works the same on both, except for the taskbar:
+
+- **Windows:** each monitor has a **Show taskbar / Hide taskbar** button, and each character a **Taskbar** setting (Default, Show or Hide), so a client can sit above the taskbar or cover it.
+- **macOS:** there's no Taskbar column and no monitor button, because macOS always keeps windows above the Dock. A **Menu bar and Dock** note under the character list explains it; turn on Dock auto-hide to give windowed clients the full height. EVE's Fixed Window clients always fill their whole display.
+
+## Is it allowed?
+
+LandMark only does what you could do by hand with your mouse. It moves, shows and hides windows through the operating system, and it never touches the game: it doesn't read EVE's memory or files, send keystrokes or clicks to a client, or broadcast input. Combat alerts read the combat log text files that EVE writes for you in your Documents folder; nothing is sent anywhere. Third-party tools are used at your own risk under the rules of Fenris Creations (EVE Online's developer, formerly CCP Games), and LandMark isn't made or endorsed by Fenris Creations.
+
+## Download
+
+Get the latest release from the [Releases](https://github.com/JaredC01/LandMark/releases) page.
+
+**Windows 11** (64-bit): run `LandMark-<version>-setup.exe`. It installs for your account only, with no administrator prompt. The installer isn't code-signed, so Windows may say "Windows protected your PC": choose **More info**, then **Run anyway**.
+
+**macOS 14 or later** (Apple silicon). LandMark works the same on a Mac, except for the taskbar setting (see [Windows and macOS](#windows-and-macos)). Open `LandMark-<version>.dmg` and drag LandMark to Applications. The app isn't notarized by Apple, so the first time:
+
+1. Open LandMark. macOS says it can't verify the app; click **Done** (or **OK**).
+2. Open **System Settings › Privacy & Security**, scroll to **Security**, and click **Open Anyway** next to the LandMark message. Enter your password if asked, then click **Open**.
+3. LandMark asks for **Accessibility** permission, which macOS requires before one app can move another's windows. Turn LandMark on in **System Settings › Privacy & Security › Accessibility**.
+
+After installing a newer version on a Mac, allow Accessibility again (remove LandMark from that list and add it back): macOS treats each unsigned build as a new app.
+
+**Client audio needs:**
+
+- **Windows:** [VB-Cable](https://vb-audio.com/Cable/), a free virtual audio cable (Settings links to it). Windows lets LandMark capture each EVE client's sound, but not stop the client playing it on your speakers at the same time, so you'd hear everything twice. LandMark sends EVE's output to VB-Cable, a device nobody listens to, and plays its own mix on your real speakers. Turning client audio off puts EVE back on your normal output.
+- **macOS 14.2 or later:** no extra software. macOS can capture an app's sound and silence the original by itself; it asks once for **System Audio Recording** permission.
+
+## Quick start
+
+1. Start LandMark. It lives in the system tray (the menu bar on a Mac).
+2. Log in to your characters. Each one appears in LandMark's character list.
+3. Drag each character onto a monitor, then click **Apply layout**.
+4. From now on, each character lands in its spot when it logs in. Make more layouts with **+ New layout**.
+
+LandMark recognizes each client by the character name EVE puts in its window title ("EVE - Name") once a character logs in; no EVE setting is needed.
+
+Not sure what something does? Hover over it for a moment and a tooltip explains it.
+
+## Build from source
+
+### Windows
+
+You need:
+
+- [Git](https://git-scm.com/download/win) (or download the repository as a ZIP from GitHub's **Code** button)
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (Windows **x64** installer under **SDK**)
+- [Inno Setup 6](https://jrsoftware.org/isinfo.php), only to make the installer
+
+Then, in a terminal:
+
+```powershell
+git clone https://github.com/JaredC01/LandMark.git
+cd LandMark
+.\build.bat
+```
+
+`build.bat` publishes a standalone `LandMark-<version>.exe` (it runs without .NET installed) and, if Inno Setup is installed, `LandMark-<version>-setup.exe`. The first build downloads packages from nuget.org, so it needs an internet connection.
+
+When it's done, the files are in **`output\windows`** inside the `LandMark` folder.
+
+### macOS (Apple silicon)
+
+You need:
+
+- Xcode Command Line Tools, for Git: `xcode-select --install`
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (macOS **Arm64** installer), or with [Homebrew](https://brew.sh): `brew install --cask dotnet-sdk`
+
+Then, in Terminal:
+
+```bash
+git clone https://github.com/JaredC01/LandMark.git
+cd LandMark
+./LandMark.App/build.sh
+```
+
+`build.sh` publishes LandMark for Apple silicon, builds `LandMark.app` with its icon, signs it for your own Mac (an ad-hoc signature, not an Apple certificate), and packs it into `LandMark-<version>.dmg` and `LandMark-<version>.app.zip`. Everything else it uses (`sips`, `iconutil`, `codesign`, `hdiutil`, `ditto`) comes with macOS.
+
+When it's done, the files are in **`output/macos`** inside the `LandMark` folder.
+
+### How the code is organized
+
+Windows and macOS share one C# / [Avalonia](https://avaloniaui.net/) app, with a small layer for each operating system:
+
+- `LandMark.App` and `LandMark.Core`: the app, its windows and its rules, shared by both systems
+- `LandMark.Platform.Windows` and `LandMark.Platform.Mac`: the parts that talk to each operating system
+
+## License
+
+[MIT](LICENSE). Created by JaredC01 with tokens of help from Claude Code.
+
+EVE Online and the EVE logo are the registered trademarks of Fenris Creations ehf. (formerly CCP hf.). All rights are reserved worldwide. LandMark isn't affiliated with or endorsed by Fenris Creations. All other trademarks are the property of their respective owners.

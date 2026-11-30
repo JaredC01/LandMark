@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- LandMark's Windows layer: Win32 window control (IWindowPlatform) and OS services (IAppShell). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>LandMark.Platform.Windows</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <!-- Lets the Mac compile-check this library (it only runs on Windows). -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LandMark.Core\LandMark.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Windows notifications with Assign / Dismiss buttons. -->
+    <PackageReference Include="Microsoft.Toolkit.Uwp.Notifications" Version="7.1.3" />
+    <!-- The notifications package pulls in System.Drawing.Common 4.7.0, which has a known vulnerability. -->
+    <PackageReference Include="System.Drawing.Common" Version="10.0.14" />
+    <!-- Client audio: device list and WASAPI playback (capture and the per-app device are LandMark's own code). -->
+    <PackageReference Include="NAudio.Wasapi" Version="2.4.0" />
+  </ItemGroup>
+
+</Project>

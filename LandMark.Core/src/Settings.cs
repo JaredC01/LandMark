@@ -1,0 +1,309 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace LandMark;
+
+public enum Zone { Full, LeftHalf, RightHalf, TopHalf, BottomHalf, TopLeft, TopRight, BottomLeft, BottomRight }
+public enum TaskbarPref { Default, Show, Hide }
+public enum CaptureMode { NearestZone, ExactPosition }
+public enum ClientMode { Unknown, Windowed, FixedWindow, Fullscreen }
+public enum AppearanceMode { System, Light, Dark }
+/// <summary>How the layout list (and everything that lists layouts) is ordered.</summary>
+public enum LayoutSort { Alphabetical, Custom }
+/// <summary>How the character list is ordered: by name, grouped by monitor (stacks in stack order), or running first.</summary>
+public enum CharacterSort { Alphabetical, ByMonitor, Running }
+/// <summary>What a global hotkey does.</summary>
+public enum HotkeyAction { Reapply = 1, CycleStack = 2 }
+/// <summary>Which ear a client is heard in when client audio is on. Left and Right are fully one-ear.</summary>
+public enum AudioSide { Left, Center, Right }
+/// <summary>Where each client's audio side comes from.</summary>
+public enum AudioSideMode { ByMonitor, Manual, Off }
+
+/// <summary>A character's client audio settings (all layouts).</summary>
+public sealed class CharacterAudio
+{
+    public AudioSide Side { get; set; } = AudioSide.Center;
+    /// <summary>Semitones, −12 to +12.</summary>
+    public int Pitch { get; set; }
+    public bool Mute { get; set; }
+}
+
+/// <summary>Exact window position saved by "Capture current windows", as an offset from the monitor's top-left, in real pixels.</summary>
+public sealed record ExactRect(int X, int Y, int Width, int Height);
+
+/// <summary>Where a character's window belongs.</summary>
+public sealed class Spot
+{
+    public string MonitorId { get; set; } = "";
+    public Zone Zone { get; set; } = Zone.Full;
+    public TaskbarPref Taskbar { get; set; } = TaskbarPref.Default;
+    public ExactRect? Exact { get; set; }
+
+    public Spot Clone() => new() { MonitorId = MonitorId, Zone = Zone, Taskbar = Taskbar, Exact = Exact };
+}
+
+public sealed class Layout
+{
+    public string Name { get; set; } = "";
+    public Dictionary<string, Spot> Spots { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Characters this layout skips in Show All and Hide All (the row switch: Skipped).</summary>
+    public List<string> IgnoreShowAll { get; set; } = new();
+    /// <summary>Combat alerts this layout turns off, by character (the row's Combat squares). Missing means all on.</summary>
+    public Dictionary<string, List<LandMark.Combat.CombatEffect>> CombatOff { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// Stack order per monitor ID: characters set to Full on the same monitor, front (1) first. Only an
+    /// ordering hint: who is in a stack comes from <see cref="Spots"/>; anyone missing here goes after, by name.
+    /// </summary>
+    public Dictionary<string, List<string>> StackOrder { get; set; } = new();
+}
+
+/// <summary>A monitor LandMark has seen, remembered so a disconnected one can still be shown.</summary>
+public sealed class KnownMonitor
+{
+    public string Id { get; set; } = "";
+    public string Model { get; set; } = "";
+    public int X { get; set; }
+    public int Y { get; set; }
+    public int Width { get; set; }
+    public int Height { get; set; }
+    public bool TaskbarDefault { get; set; } = true;
+
+    [JsonIgnore]
+    public Rectangle Bounds => new(X, Y, Width, Height);
+}
+
+public sealed class HotkeySetting
+{
+    public uint Modifiers { get; set; }
+    public uint Key { get; set; }
+    public string Display { get; set; } = "";
+}
+
+public sealed class AppSettings
+{
+    public List<Layout> Layouts { get; set; } = new();
+    public string ActiveLayout { get; set; } = "";
+    public List<KnownMonitor> Monitors { get; set; } = new();
+    public List<string> Characters { get; set; } = new();
+    public CaptureMode CaptureMode { get; set; } = CaptureMode.NearestZone;
+    public HotkeySetting? ReapplyHotkey { get; set; }
+    /// <summary>Cycle stacked clients: brings the next client in a stack to the front. Off until set.</summary>
+    public HotkeySetting? CycleHotkey { get; set; }
+    /// <summary>Order of the character list.</summary>
+    public CharacterSort CharacterSort { get; set; } = CharacterSort.Alphabetical;
+    public bool StartWithWindows { get; set; } = true;
+    public bool NotifyNewCharacters { get; set; } = true;
+    /// <summary>Put clients back if EVE moves them after a restore or a Windowed / Fixed Window mode change.</summary>
+    public bool RestoreGuard { get; set; } = true;
+    public bool RestoreMinimizedOnApply { get; set; } = true;
+    public bool Paused { get; set; }
+    public AppearanceMode Appearance { get; set; } = AppearanceMode.System;
+    /// <summary>
+    /// Order of the layout list, the tray / menu bar Load layout menu, and the Macro Deck plugin. Custom uses
+    /// the order of <see cref="Layouts"/>, which the user arranges by dragging.
+    /// </summary>
+    public LayoutSort LayoutSort { get; set; } = LayoutSort.Alphabetical;
+    /// <summary>Width of the layout list in the window, in device-independent pixels.</summary>
+    public double LayoutListWidth { get; set; } = 232;
+    /// <summary>Each character's last seen window mode, so a minimized client's mode is known after a restart.</summary>
+    public Dictionary<string, ClientMode> LastModes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // Client audio (off by default).
+    /// <summary>Route EVE client audio through LandMark.</summary>
+    public bool AudioEnabled { get; set; }
+    /// <summary>Make background (not focused) clients quieter. Off by default even when audio is on.</summary>
+    public bool AudioQuieter { get; set; }
+    /// <summary>How much quieter, in dB (0 to −30).</summary>
+    public double AudioQuieterDb { get; set; } = -12;
+    /// <summary>Mute background clients instead of lowering them (only with <see cref="AudioQuieter"/>).</summary>
+    public bool AudioMuteBackground { get; set; }
+    public AudioSideMode AudioSideMode { get; set; } = AudioSideMode.ByMonitor;
+    /// <summary>Output device ID, or null for the system default.</summary>
+    public string? AudioOutputDevice { get; set; }
+    public Dictionary<string, CharacterAudio> CharacterAudio { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Combat alerts: a border around a client while the game log shows it under attack (off by default).</summary>
+    public CombatAlertSettings CombatAlerts { get; set; } = new();
+}
+
+public enum CombatFlash { Off, Slow, Normal, Fast }
+
+/// <summary>Settings › Combat alerts.</summary>
+public sealed class CombatAlertSettings
+{
+    public bool Enabled { get; set; }
+    /// <summary>Effects to show; a missing entry means shown.</summary>
+    public Dictionary<LandMark.Combat.CombatEffect, bool> Watch { get; set; } = new();
+    /// <summary>Custom colors (#RRGGBB); a missing entry means the default.</summary>
+    public Dictionary<LandMark.Combat.CombatEffect, string> Colors { get; set; } = new();
+    /// <summary>Effects moved off their default part of the border; a missing entry means the default.</summary>
+    public Dictionary<LandMark.Combat.CombatEffect, LandMark.Combat.BorderSpot> Layout { get; set; } = new();
+    /// <summary>Let an effect fill edges nothing else is using.</summary>
+    public bool SpareEdges { get; set; } = true;
+    /// <summary>Show the names of active effects along the top of the border.</summary>
+    public bool ShowNames { get; set; }
+    public CombatFlash Flash { get; set; } = CombatFlash.Normal;
+    public bool Glow { get; set; } = true;
+    /// <summary>Border width in pixels (4–14).</summary>
+    public int BorderWidth { get; set; } = 8;
+    /// <summary>Damage clears this many seconds after the last hit (5–30).</summary>
+    public int DamageSeconds { get; set; } = 10;
+
+    public bool Watches(LandMark.Combat.CombatEffect e) => !Watch.TryGetValue(e, out var on) || on;
+
+    public string ColorOf(LandMark.Combat.CombatEffect e) =>
+        Colors.TryGetValue(e, out var c) && IsColor(c) ? c : LandMark.Combat.CombatEffects.DefaultColor(e);
+
+    /// <summary>Where each effect shows (always a full, valid layout).</summary>
+    public LandMark.Combat.CombatLayout Spots => LandMark.Combat.CombatLayout.From(Layout);
+
+    public static bool IsColor(string? s) =>
+        s is { Length: 7 } && s[0] == '#' && s.Skip(1).All(Uri.IsHexDigit);
+
+    /// <summary>Flash period in ms, or 0 for a steady border.</summary>
+    public int FlashMs => Flash switch { CombatFlash.Slow => 1400, CombatFlash.Normal => 900, CombatFlash.Fast => 500, _ => 0 };
+
+    internal void Normalize()
+    {
+        Watch ??= new();
+        Colors = (Colors ?? new()).Where(kv => IsColor(kv.Value)).ToDictionary(kv => kv.Key, kv => kv.Value.ToUpperInvariant());
+        Layout = LandMark.Combat.CombatLayout.From(Layout).Moves();
+        BorderWidth = Math.Clamp(BorderWidth, 4, 14);
+        DamageSeconds = Math.Clamp(DamageSeconds, 5, 30);
+    }
+}
+
+/// <summary>
+/// Loads and saves settings.json. Windows: %APPDATA%\LandMark. macOS: ~/Library/Application Support/LandMark.
+/// </summary>
+public sealed class SettingsStore
+{
+    /// <summary>Uses another settings folder (the developer demo mode keeps its own, apart from the real settings).</summary>
+    public static void UseFolder(string folder) => Folder = folder;
+
+    public static string Folder { get; private set; } = OperatingSystem.IsMacOS()
+        ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Application Support", "LandMark")
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LandMark");
+
+    private static string FilePath => Path.Combine(Folder, "settings.json");
+
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    public AppSettings Settings { get; private set; } = new();
+    public bool IsFirstRun { get; private set; }
+
+    public void Load()
+    {
+        try
+        {
+            if (File.Exists(FilePath))
+                Settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Options) ?? new AppSettings();
+            else
+                IsFirstRun = true;
+        }
+        catch (Exception ex)
+        {
+            Log.Write(ex);
+            try { File.Copy(FilePath, FilePath + ".unreadable", true); } catch { }
+            Settings = new AppSettings();
+        }
+        Normalize();
+    }
+
+    private void Normalize()
+    {
+        var s = Settings;
+        foreach (var layout in s.Layouts)
+        {
+            var spots = new Dictionary<string, Spot>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in layout.Spots ?? new Dictionary<string, Spot>())
+                spots[kv.Key] = kv.Value;
+            layout.Spots = spots;
+            layout.IgnoreShowAll = (layout.IgnoreShowAll ?? new List<string>())
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var off = new Dictionary<string, List<LandMark.Combat.CombatEffect>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in layout.CombatOff ?? new())
+                if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value is { Count: > 0 } list)
+                    off[kv.Key] = list.Where(Enum.IsDefined).Distinct().ToList();
+            layout.CombatOff = off;
+        }
+        var modes = new Dictionary<string, ClientMode>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in s.LastModes ?? new Dictionary<string, ClientMode>())
+            if (kv.Value != ClientMode.Unknown) modes[kv.Key] = kv.Value;
+        s.LastModes = modes;
+        var audio = new Dictionary<string, CharacterAudio>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in s.CharacterAudio ?? new Dictionary<string, CharacterAudio>())
+            if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value != null)
+            {
+                kv.Value.Pitch = Math.Clamp(kv.Value.Pitch, -12, 12);
+                audio[kv.Key] = kv.Value;
+            }
+        s.CharacterAudio = audio;
+        s.AudioQuieterDb = Math.Clamp(double.IsFinite(s.AudioQuieterDb) ? s.AudioQuieterDb : -12, -30, 0);
+        s.CombatAlerts ??= new CombatAlertSettings();
+        s.CombatAlerts.Normalize();
+        if (s.Layouts.Count == 0)
+            s.Layouts.Add(new Layout { Name = "Main layout" });
+        if (s.Layouts.All(l => l.Name != s.ActiveLayout))
+            s.ActiveLayout = s.Layouts[0].Name;
+        s.Characters = s.Characters
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public Layout Active
+    {
+        get
+        {
+            var layout = Settings.Layouts.FirstOrDefault(l => l.Name == Settings.ActiveLayout);
+            if (layout == null)
+            {
+                layout = Settings.Layouts[0];
+                Settings.ActiveLayout = layout.Name;
+            }
+            return layout;
+        }
+    }
+
+    public void Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(Folder);
+            var tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(Settings, Options));
+            File.Move(tmp, FilePath, true);
+        }
+        catch (Exception ex)
+        {
+            Log.Write(ex);
+        }
+    }
+}
+
+public static class Log
+{
+    private static readonly object Gate = new();
+
+    public static void Write(Exception ex) => Write(ex.ToString());
+
+    public static void Write(string text)
+    {
+        try
+        {
+            lock (Gate)
+            {
+                Directory.CreateDirectory(SettingsStore.Folder);
+                File.AppendAllText(Path.Combine(SettingsStore.Folder, "landmark.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}");
+            }
+        }
+        catch { }
+    }
+}

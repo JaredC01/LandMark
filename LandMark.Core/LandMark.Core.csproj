@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Shared by the Windows and macOS apps. No OS references: everything platform-specific goes
+    through the interfaces in src/Platform, implemented by each app's Platform/<OS> folder.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>LandMark.Core</AssemblyName>
+    <RootNamespace>LandMark</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Rectangle and Point (System.Drawing.Primitives) are part of .NET on every OS. -->
+    <Using Include="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Client audio mixing and pitch shifting (pure managed code, every OS). Keep in step with NAudio.Wasapi on Windows. -->
+    <PackageReference Include="NAudio.Core" Version="2.4.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Module cycle times for combat alerts, from EVE's ESI (tools/make-cycle-times.ps1). -->
+    <EmbeddedResource Include="Resources\cycle-times.json" LogicalName="cycle-times.json" />
+  </ItemGroup>
+
+</Project>
