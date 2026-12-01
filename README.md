@@ -1,11 +1,15 @@
 <p align="center"><img src="assets/LandMark.png" width="128" alt="LandMark icon"></p>
 
 <h1 align="center">LandMark</h1>
-<p align="center"><b>Bookmark your clients. Land at zero every launch.</b><br>A window manager for EVE Online multiboxers, on Windows and macOS.</p>
+<p align="center"><b>Bookmark your clients. Land at zero every launch.</b><br>A multi-monitor window manager for EVE Online multiboxers, on Windows and macOS.</p>
 
 <p align="center"><img src="docs/images/main-window.png" width="820" alt="LandMark's main window with a PvP Layout: three monitors, a stack of two characters, and the character list"></p>
 
 LandMark remembers where each of your characters' EVE windows belongs and puts it there every time that character logs in. Save as many layouts as you like (a PvP Layout, a Mining Layout, a Trade Hub Layout) and switch between them with a simple click, a hotkey, or a [Macro Deck 3](https://github.com/Macro-Deck-App/Macro-Deck) plugin button.
+
+## Who it's for
+
+LandMark is built first for multiboxers who spread their clients across **two or more displays**. Each character gets its own spot on a monitor, and stacks let several characters share a spot when you run more clients than you have room for. It doesn't show live thumbnails of your clients. If you play on a single display with many clients, a preview tool such as [EVE-MultiPreview](https://github.com/CJKondur/EVE-MultiPreview) may suit you better.
 
 ## What it does
 
