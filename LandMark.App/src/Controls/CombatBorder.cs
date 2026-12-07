@@ -44,6 +44,8 @@ internal sealed class CombatBorder : Control
     public (string Title, string Detail)? Caption { get; set; }
     /// <summary>Map mode: the name of each edge drawn inside it, in its color.</summary>
     public bool MapLabels { get; set; }
+    /// <summary>Map mode: the size of those names.</summary>
+    public double MapLabelSize { get; set; } = Palette.FontSize - 2;
     /// <summary>Corner radius of the client's window in device-independent units (macOS rounds window corners; 0 elsewhere).</summary>
     public double CornerRadius { get; set; }
     /// <summary>Map mode: where each effect's name is drawn.</summary>
@@ -146,7 +148,7 @@ internal sealed class CombatBorder : Control
 
     private void DrawMapLabels(DrawingContext ctx, double w, double h, double t)
     {
-        double size = Palette.FontSize - 2, pad = t + 4;
+        double size = MapLabelSize, pad = t + 4;
         void Label(CombatEffect e, string text, double x, double y, HAlign align)
         {
             double alpha = Highlight is { } f && f != e ? 0.35 : 1;

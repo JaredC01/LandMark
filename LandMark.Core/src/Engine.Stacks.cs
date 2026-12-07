@@ -259,7 +259,7 @@ public sealed partial class Engine
         string message;
         if (target is not { } t)
         {
-            message = "Cycle stacked clients: there's no stack here. Click into a stacked client, or point at a stack.";
+            message = "Cycle Stacked Clients: there's no stack here. Click into a stacked client, or point at a stack.";
             Status?.Invoke(message, false);
             return message;
         }

@@ -22,6 +22,22 @@ public sealed class AudioService : IDisposable
     private int _ticks;
     private string? _warning;
 
+    // Turned on (clients routed and captured, guard running) is separate from having an output open: output
+    // trouble (a headset dropping or reconnecting) never turns client audio off or touches the routing.
+    private bool _active;
+    /// <summary>The device the open output plays on: an ID, or null for the system default.</summary>
+    private string? _outputId;
+    /// <summary>When the last device event arrived; playback reopens once events have been quiet for a second.</summary>
+    private DateTime? _outputChangedAt;
+    /// <summary>Since when nothing plays, or the chosen device couldn't be opened (playing on the default instead).</summary>
+    private DateTime? _troubleSince;
+    private DateTime _nextTry;
+    private int _failures;
+    private bool _lostNotified;
+    private string? _outputError;
+    private static readonly TimeSpan Settle = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan LostNotice = TimeSpan.FromSeconds(60);
+
     public AudioService(SettingsStore store, Engine engine, IWindowPlatform windows, IClientAudioPlatform audio, IScheduler scheduler)
     {
         _store = store;
@@ -37,7 +53,37 @@ public sealed class AudioService : IDisposable
     /// <summary>Status or settings changed (focus, clients, warnings): refresh the UI.</summary>
     public event Action? Changed;
 
-    public bool Running => _output != null;
+    /// <summary>Client audio is on: clients are routed through LandMark (whether or not an output is open right now).</summary>
+    public bool Running => _active;
+    /// <summary>An output is open and playing LandMark's mix.</summary>
+    public bool Playing => _output != null;
+
+    /// <summary>No output has opened for a minute while client audio is on (shown once per outage).</summary>
+    public event Action<string>? OutputLost;
+
+    /// <summary>The chosen output's name, if one was chosen (kept so Settings can name it while it's unplugged).</summary>
+    public string? ChosenOutputName => _store.Settings.AudioOutputDevice == null ? null : _store.Settings.AudioOutputDeviceName ?? "The chosen output";
+
+    /// <summary>True if an output was chosen and it isn't connected now.</summary>
+    public bool ChosenOutputMissing => _store.Settings.AudioOutputDevice is { } id && _audio.OutputDevices().All(d => d.Id != id);
+
+    /// <summary>A line for Settings about where the mix plays, when it isn't simply on the chosen output; else null.</summary>
+    public string? OutputNote
+    {
+        get
+        {
+            if (!_active) return null;
+            if (_output == null)
+                return $"Nothing is playing: {_outputError ?? "the output couldn't be opened"}. LandMark keeps trying and plays as soon as an output opens.";
+            if (ChosenOutputMissing)
+                return $"{ChosenOutputName} isn't connected. Playing on the default output ({_audio.DefaultOutputName()}) until it's back.";
+            if (_outputId != PlayTarget())
+                return $"{ChosenOutputName} couldn't be opened yet. Playing on the default output ({_audio.DefaultOutputName()}) meanwhile.";
+            if (_troubleSince != null)
+                return $"{(PlayTarget() == null ? $"The default output ({_audio.DefaultOutputName()})" : ChosenOutputName)} couldn't be opened yet. Still playing on {OutputName(_outputDevice)} meanwhile.";
+            return null;
+        }
+    }
     public AudioSetup Setup => _audio.CheckSetup();
     public string SetupNote => _audio.SetupNote;
     public int ClientCount => _captures.Count;
@@ -54,7 +100,7 @@ public sealed class AudioService : IDisposable
     public void Start()
     {
         _timer.Start();
-        if (_store.Settings.AudioEnabled && !TryStart(out var why))
+        if (_store.Settings.AudioEnabled && !TryStart(userAsked: false, out var why))
             Log.Write($"Client audio didn't start: {why}");
     }
 
@@ -64,47 +110,47 @@ public sealed class AudioService : IDisposable
         _store.Settings.AudioEnabled = on;
         _store.Save();
         if (!on) { Stop(); Changed?.Invoke(); return null; }
-        var ok = TryStart(out var why);
+        var ok = TryStart(userAsked: true, out var why);
         Changed?.Invoke();
         return ok ? null : why;
     }
 
-    private bool TryStart(out string why)
+    private bool TryStart(bool userAsked, out string why)
     {
-        bool ok = TryStartCore(out why);
+        bool ok = TryStartCore(userAsked, out why);
         StartError = ok || !_store.Settings.AudioEnabled ? null : why;
         return ok;
     }
 
-    private bool TryStartCore(out string why)
+    private bool TryStartCore(bool userAsked, out string why)
     {
         why = "";
-        if (Running) return true;
+        if (_active) return true;
         switch (_audio.CheckSetup())
         {
             case AudioSetup.NeedsCable: why = "VB-Cable isn't installed."; return false;
             case AudioSetup.NotSupported: why = "Client audio isn't available in this build yet."; return false;
         }
-        try
+        OpenOutput();
+        // When the user turns it on, a setup problem (Windows' default output is VB-Cable) is reported instead of
+        // starting with nothing to hear. Any other failure (a device still connecting) starts anyway and keeps trying.
+        if (_output == null && userAsked && _outputErrorIsSetup)
         {
-            _output = _audio.Play(PlayTarget(), _mixer.Fill);
-        }
-        catch (Exception ex)
-        {
-            Log.Write(ex);
-            why = ex is InvalidOperationException ? ex.Message : "The output device couldn't be opened.";
+            why = _outputError ?? "The output device couldn't be opened.";
+            ResetOutputState();
             return false;
         }
+        _active = true;
         _audio.StartGuard();
         _warning = null;
-        Log.Write("Client audio on.");
+        Log.Write(_output != null ? "Client audio on." : "Client audio on; waiting for an output to open.");
         SyncClients();
         return true;
     }
 
     private void Stop()
     {
-        if (!Running) return;
+        if (!_active) return;
         foreach (var (pid, cap) in _captures)
         {
             try { cap.Dispose(); } catch (Exception ex) { Log.Write(ex); }
@@ -112,11 +158,101 @@ public sealed class AudioService : IDisposable
         }
         _captures.Clear();
         _mixer.Clear();
-        try { _output?.Dispose(); } catch (Exception ex) { Log.Write(ex); }
-        _output = null;
+        CloseOutput();
+        ResetOutputState();
+        _active = false;
         _audio.StopGuard();
         _warning = null;
         Log.Write("Client audio off; clients are back on the default output.");
+    }
+
+    private bool _outputErrorIsSetup;
+
+    private void CloseOutput()
+    {
+        try { _output?.Dispose(); } catch (Exception ex) { Log.Write(ex); }
+        _output = null;
+        _outputDevice = null;
+    }
+
+    private void ResetOutputState()
+    {
+        _outputChangedAt = null;
+        _troubleSince = null;
+        _failures = 0;
+        _lostNotified = false;
+        _outputError = null;
+        _outputErrorIsSetup = false;
+    }
+
+    /// <summary>
+    /// Opens playback where it belongs now: the chosen device, or the system default. If the chosen device won't
+    /// open, plays on the default meanwhile. Keeps the current output if nothing new opens. The tick retries.
+    /// </summary>
+    private void OpenOutput()
+    {
+        var want = PlayTarget();
+        if (want != null && _store.Settings.AudioOutputDeviceName == null)
+        {
+            // Settings from before the name was kept: remember it now, while the device is connected.
+            _store.Settings.AudioOutputDeviceName = _audio.OutputDevices().FirstOrDefault(d => d.Id == want)?.Name;
+            _store.Save();
+        }
+        bool ok = TryPlay(want) || (want != null && TryPlay(null));
+        // Nothing new opened: keep playing where we were if that device is still connected (a headset that has
+        // just become the default may refuse for a moment while the speakers still work); otherwise close it.
+        if (!ok && !OldOutputStillThere()) CloseOutput();
+        NoteTrouble(ok && _outputId == want);
+    }
+
+    /// <summary>The device the open output plays on (resolved from "default" when it was opened).</summary>
+    private string? _outputDevice;
+
+    private bool OldOutputStillThere() =>
+        _output != null && _outputDevice != null && _audio.OutputDevices().Any(d => d.Id == _outputDevice);
+
+    private string OutputName(string? id) =>
+        (id == null ? null : _audio.OutputDevices().FirstOrDefault(d => d.Id == id)?.Name) ?? "the previous output";
+
+    /// <summary>Opens playback on one device (null = default) and swaps it in. False if it couldn't be opened.</summary>
+    private bool TryPlay(string? id)
+    {
+        try
+        {
+            var device = id ?? _audio.DefaultOutputId();
+            var output = _audio.Play(id, _mixer.Fill);
+            CloseOutput();
+            _output = output;
+            _outputId = id;
+            _outputDevice = device;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _failures++;
+            _outputErrorIsSetup = ex is AudioSetupException;
+            _outputError = ex is InvalidOperationException ? ex.Message.TrimEnd('.') : "the output device couldn't be opened";
+            // A long outage retries every 5 s: log the first few failures in full, then one line now and then.
+            if (_failures <= 3) Log.Write(ex);
+            else if (_failures % 12 == 0) Log.Write($"Client audio output still can't be opened ({_failures} tries): {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>Tracks whether playback is where it should be, schedules the next try, and logs recovery.</summary>
+    private void NoteTrouble(bool fine)
+    {
+        var now = DateTime.UtcNow;
+        if (fine)
+        {
+            if (_troubleSince is { } since)
+                Log.Write($"Client audio output is back after {(now - since).TotalSeconds:0} s.");
+            ResetOutputState();
+            return;
+        }
+        _troubleSince ??= now;
+        // Every second for the first 15 s (a device finishing its connection), then every 5 s.
+        _nextTry = now + (now - _troubleSince.Value < TimeSpan.FromSeconds(15) ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(5));
     }
 
     /// <summary>
@@ -131,38 +267,28 @@ public sealed class AudioService : IDisposable
     }
 
     /// <summary>
-    /// The system default output changed or a device came or went: reopen playback where it should be now.
-    /// (Playback is opened on a device, not on "the default", so without this it stayed on the old one.)
+    /// The system default output changed or a device came or went, and the events have settled: reopen playback
+    /// where it should be now. (Playback is opened on a device, not on "the default", so without this it stayed
+    /// on the old one.) Windows sends several events per switch, and a headset that has just reconnected can
+    /// refuse to open for a moment; a failure here keeps client audio on and the tick keeps trying.
     /// </summary>
     private void OnOutputsChanged()
     {
-        if (!Running) return;
+        if (!_active) return;
         var target = PlayTarget();
-        Log.Write($"Audio outputs changed; client audio now plays on {(target == null ? $"the default output ({_audio.DefaultOutputName()})" : target)}.");
-        try { _output?.Dispose(); } catch (Exception ex) { Log.Write(ex); }
-        _output = null;
-        try { _output = _audio.Play(target, _mixer.Fill); }
-        catch (Exception ex)
-        {
-            Log.Write(ex);
-            Stop();
-            StartError = ex is InvalidOperationException ? ex.Message : "The output device couldn't be opened.";
-        }
+        Log.Write($"Audio outputs changed; client audio now plays on {(target == null ? $"the default output ({_audio.DefaultOutputName()})" : ChosenOutputName)}.");
+        OpenOutput();
     }
 
     /// <summary>Restarts playback on a different output device (null = system default).</summary>
     public void SetOutput(string? deviceId)
     {
         _store.Settings.AudioOutputDevice = deviceId;
+        _store.Settings.AudioOutputDeviceName = deviceId == null ? null : _audio.OutputDevices().FirstOrDefault(d => d.Id == deviceId)?.Name;
         _store.Save();
-        if (!Running) return;
-        try { _output?.Dispose(); } catch (Exception ex) { Log.Write(ex); }
-        try { _output = _audio.Play(PlayTarget(), _mixer.Fill); }
-        catch (Exception ex)
-        {
-            Log.Write(ex);
-            _output = _audio.Play(null, _mixer.Fill);
-        }
+        if (!_active) return;
+        ResetOutputState();
+        OpenOutput();
         Changed?.Invoke();
     }
 
@@ -255,13 +381,35 @@ public sealed class AudioService : IDisposable
     {
         try
         {
+            var now = DateTime.UtcNow;
             if (_outputsChanged)
             {
                 _outputsChanged = false;
-                OnOutputsChanged();
+                _outputChangedAt = now; // wait for the burst of device events to end
                 Changed?.Invoke(); // Settings shows the default output's name
             }
-            if (!Running)
+            if (_outputChangedAt is { } changedAt && now - changedAt >= Settle)
+            {
+                _outputChangedAt = null;
+                OnOutputsChanged();
+                Changed?.Invoke();
+            }
+            else if (_active && _troubleSince != null && now >= _nextTry && _outputChangedAt == null)
+            {
+                // Nothing plays, or the chosen device wouldn't open: try again.
+                bool wasPlaying = _output != null;
+                if (_output == null) OpenOutput();
+                else if (TryPlay(PlayTarget())) NoteTrouble(true);
+                else NoteTrouble(false);
+                if (wasPlaying != (_output != null) || _troubleSince == null) Changed?.Invoke();
+            }
+            if (_active && _output == null && _troubleSince is { } lost && !_lostNotified && now - lost >= LostNotice)
+            {
+                _lostNotified = true;
+                Log.Write($"Client audio has had no output for {LostNotice.TotalSeconds:0} s.");
+                OutputLost?.Invoke("No speakers or headset could be opened for a minute. LandMark keeps trying and plays again as soon as one opens.");
+            }
+            if (!_active)
             {
                 // Audio off: put back any client still routed (LandMark crashed, or quit before it could).
                 foreach (var c in _engine.Clients)

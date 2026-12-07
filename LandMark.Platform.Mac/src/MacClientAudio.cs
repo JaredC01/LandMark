@@ -86,6 +86,12 @@ public sealed unsafe class MacClientAudio : IClientAudioPlatform
         return dev != 0 ? GetString(dev, P("lnam")) ?? "the default output" : "the default output";
     }
 
+    public string? DefaultOutputId()
+    {
+        var dev = GetU32(SystemObject, P("dOut"));
+        return dev != 0 ? GetString(dev, P("uid ")) : null;
+    }
+
     // Routing isn't needed on a Mac: the tap itself silences the client. "Routed" means LandMark has a tap on it.
     public bool Route(uint pid) => true;
     public void Unroute(uint pid) { }

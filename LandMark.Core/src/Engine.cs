@@ -1129,7 +1129,7 @@ public sealed partial class Engine : IDisposable
         if (_os.IsMinimized(c.Handle)) return $"{name} is minimized. Restore it first.";
         var mode = DetectMode(c.Handle);
         if (mode != ClientMode.FixedWindow)
-            return $"Reset size is for Fixed Window clients. {name} is in {ModeName(mode)} mode.";
+            return $"Reset Size is for Fixed Window clients. {name} is in {ModeName(mode)} mode.";
         var mon = MonitorContaining(Monitors, _os.GetRect(c.Handle));
         if (mon == null) return "No display found.";
         MoveTo(c, mon.Bounds, mode);

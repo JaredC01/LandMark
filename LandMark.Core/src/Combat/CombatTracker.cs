@@ -1,32 +1,23 @@
 namespace LandMark.Combat;
 
 /// <summary>
-/// Which effects are active on each character, and when they end:
+/// Which effects are active on each character, and when they end. Every effect has a timer
+/// (<see cref="CombatTimer"/>) counted from its latest log line; a new line starts it again, so a module that cycles
+/// slower than the timer flashes once per cycle instead of staying lit between cycles.
 /// <list type="bullet">
-/// <item>Neut/Nos and Jam: when the module's cycle (from <see cref="CycleTimes"/>, or the gap seen between its
-/// lines if that's longer) plus 2 s passes without the log showing it again. Log times are whole seconds.</item>
-/// <item>Scram and Disruption: EVE logs them once when applied, not every cycle, so they stay until the
-/// character jumps or the user brings that client to the front.</item>
-/// <item>Damage: a set time after the last hit.</item>
+/// <item>The client you're in (focused): the alert lasts <see cref="CombatTimer.Focused"/> seconds. Clicking into a
+/// client therefore clears an alert that's older than that.</item>
+/// <item>Every other client (background): <see cref="CombatTimer.Background"/> seconds, or until you click into it
+/// when <see cref="CombatTimer.UntilFocused"/> is on.</item>
+/// <item>A gate jump clears Scram and Disruption.</item>
 /// </list>
-/// Times are when LandMark read the line (log times are only used to measure gaps between repeats).
+/// An alert that has ended is dropped, so it never comes back without a new log line. Times are when LandMark read the
+/// line, not the log's own time.
 /// </summary>
 public sealed class CombatTracker
 {
-    private static readonly TimeSpan Slack = TimeSpan.FromSeconds(2);
-
-    private sealed class Entry
-    {
-        public required CombatEffect Effect;
-        public required DateTime SeenAt;      // when LandMark read the latest line
-        public required DateTime LogTime;     // that line's own time
-        public TimeSpan Cycle;
-        public TimeSpan Gap;
-    }
-
-    private readonly Dictionary<string, Dictionary<string, Entry>> _byCharacter = new(StringComparer.OrdinalIgnoreCase);
-
-    public TimeSpan DamageTimeout { get; set; } = TimeSpan.FromSeconds(10);
+    private readonly Dictionary<string, Dictionary<string, (CombatEffect Effect, DateTime SeenAt)>> _byCharacter =
+        new(StringComparer.OrdinalIgnoreCase);
 
     public void Clear() => _byCharacter.Clear();
 
@@ -35,46 +26,28 @@ public sealed class CombatTracker
         if (!_byCharacter.TryGetValue(character, out var entries)) _byCharacter[character] = entries = new();
         if (ev.Kind == LogEventKind.Jump)
         {
-            ClearTackle(entries);
+            foreach (var key in entries.Where(kv => kv.Value.Effect is CombatEffect.Scram or CombatEffect.Disrupt).Select(kv => kv.Key).ToList())
+                entries.Remove(key);
             return;
         }
-        if (entries.TryGetValue(ev.Key, out var e))
-        {
-            var gap = ev.LogTimeUtc - e.LogTime;
-            if (gap >= TimeSpan.FromSeconds(1) && gap <= TimeSpan.FromSeconds(90)) e.Gap = gap;
-            e.SeenAt = now;
-            e.LogTime = ev.LogTimeUtc;
-            return;
-        }
-        entries[ev.Key] = new Entry { Effect = ev.Effect, SeenAt = now, LogTime = ev.LogTimeUtc, Cycle = CycleTimes.For(ev.Effect, ev.Module) };
+        entries[ev.Key] = (ev.Effect, now);
     }
 
-    /// <summary>The user brought this character's client to the front: Scram and Disruption count as seen.</summary>
-    public void Focused(string character)
-    {
-        if (_byCharacter.TryGetValue(character, out var entries)) ClearTackle(entries);
-    }
-
-    private static void ClearTackle(Dictionary<string, Entry> entries)
-    {
-        foreach (var key in entries.Where(kv => kv.Value.Effect is CombatEffect.Scram or CombatEffect.Disrupt).Select(kv => kv.Key).ToList())
-            entries.Remove(key);
-    }
-
-    /// <summary>Active effects for a character now, dropping the ones that have ended.</summary>
-    public HashSet<CombatEffect> Active(string character, DateTime now)
+    /// <summary>
+    /// Active effects for a character now, dropping the ones that have ended. <paramref name="focused"/>: the
+    /// character's client is the one you're in.
+    /// </summary>
+    public HashSet<CombatEffect> Active(string character, bool focused, Func<CombatEffect, CombatTimer> timerOf, DateTime now)
     {
         var set = new HashSet<CombatEffect>();
         if (!_byCharacter.TryGetValue(character, out var entries)) return set;
-        foreach (var (key, e) in entries.ToList())
+        foreach (var (key, (effect, seenAt)) in entries.ToList())
         {
-            bool alive = e.Effect switch
-            {
-                CombatEffect.Scram or CombatEffect.Disrupt => true,
-                CombatEffect.Damage => now - e.SeenAt <= DamageTimeout,
-                _ => now - e.SeenAt <= (e.Gap > e.Cycle ? e.Gap : e.Cycle) + Slack,
-            };
-            if (alive) set.Add(e.Effect);
+            var timer = timerOf(effect);
+            var age = now - seenAt;
+            bool alive = focused ? age <= TimeSpan.FromSeconds(timer.Focused)
+                : timer.UntilFocused || age <= TimeSpan.FromSeconds(timer.Background);
+            if (alive) set.Add(effect);
             else entries.Remove(key);
         }
         return set;

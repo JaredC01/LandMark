@@ -133,6 +133,8 @@ public sealed class AppSettings
     public AudioSideMode AudioSideMode { get; set; } = AudioSideMode.ByMonitor;
     /// <summary>Output device ID, or null for the system default.</summary>
     public string? AudioOutputDevice { get; set; }
+    /// <summary>The chosen output's name, so Settings can name it while it isn't connected.</summary>
+    public string? AudioOutputDeviceName { get; set; }
     public Dictionary<string, CharacterAudio> CharacterAudio { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Nicknames by character name (Settings › Characters).</summary>
@@ -151,7 +153,7 @@ public sealed class AppSettings
 
 public enum CombatFlash { Off, Slow, Normal, Fast }
 
-/// <summary>Settings › Combat alerts.</summary>
+/// <summary>Settings › Combat Alerts.</summary>
 public sealed class CombatAlertSettings
 {
     public bool Enabled { get; set; }
@@ -170,8 +172,10 @@ public sealed class CombatAlertSettings
     public bool Glow { get; set; } = true;
     /// <summary>Border width in pixels (4–14).</summary>
     public int BorderWidth { get; set; } = 8;
-    /// <summary>Damage clears this many seconds after the last hit (5–30).</summary>
-    public int DamageSeconds { get; set; } = 10;
+    /// <summary>How long each effect's alert lasts; a missing entry means the defaults (<see cref="CombatTimer.Default"/>).
+    /// Replaces the old DamageSeconds and module cycle times (settings.json files that still have DamageSeconds
+    /// just ignore it).</summary>
+    public Dictionary<LandMark.Combat.CombatEffect, CombatTimer> Timers { get; set; } = new();
     /// <summary>Show a bubble when a character behind others in its stack jumps to another system.</summary>
     public bool StackJumps { get; set; } = true;
     /// <summary>Include the system it jumped from in that bubble ("Jita → Perimeter").</summary>
@@ -180,6 +184,16 @@ public sealed class CombatAlertSettings
     public int StackJumpSeconds { get; set; } = 8;
 
     public bool Watches(LandMark.Combat.CombatEffect e) => !Watch.TryGetValue(e, out var on) || on;
+
+    public CombatTimer TimerOf(LandMark.Combat.CombatEffect e) => Timers.TryGetValue(e, out var t) ? t : CombatTimer.Default(e);
+
+    /// <summary>Saves an effect's timer, dropping the entry when it matches the default.</summary>
+    public void SetTimer(LandMark.Combat.CombatEffect e, CombatTimer t)
+    {
+        t = t.Clamped();
+        if (t == CombatTimer.Default(e)) Timers.Remove(e);
+        else Timers[e] = t;
+    }
 
     public string ColorOf(LandMark.Combat.CombatEffect e) =>
         Colors.TryGetValue(e, out var c) && IsColor(c) ? c : LandMark.Combat.CombatEffects.DefaultColor(e);
@@ -199,9 +213,36 @@ public sealed class CombatAlertSettings
         Colors = (Colors ?? new()).Where(kv => IsColor(kv.Value)).ToDictionary(kv => kv.Key, kv => kv.Value.ToUpperInvariant());
         Layout = LandMark.Combat.CombatLayout.From(Layout).Moves();
         BorderWidth = Math.Clamp(BorderWidth, 4, 14);
-        DamageSeconds = Math.Clamp(DamageSeconds, 5, 30);
+        Timers = (Timers ?? new()).Where(kv => Enum.IsDefined(kv.Key) && kv.Value != null)
+            .Select(kv => (kv.Key, Value: kv.Value.Clamped()))
+            .Where(kv => kv.Value != CombatTimer.Default(kv.Key))
+            .ToDictionary(kv => kv.Key, kv => kv.Value);
         StackJumpSeconds = Math.Clamp(StackJumpSeconds, 3, 30);
     }
+}
+
+/// <summary>
+/// How long one effect's combat alert lasts, counted from its latest game log line (a new line starts it again).
+/// <see cref="Focused"/> applies to the client you're in, <see cref="Background"/> to every other client; with
+/// <see cref="UntilFocused"/> a background alert stays until you click into that client instead.
+/// </summary>
+public sealed record CombatTimer
+{
+    public const int FocusedMin = 1, FocusedMax = 30, BackgroundMin = 1, BackgroundMax = 300;
+
+    public int Focused { get; init; } = 3;
+    public int Background { get; init; } = 8;
+    public bool UntilFocused { get; init; }
+
+    /// <summary>3 s focused, 8 s background; Scram and Disruption (logged once, not every cycle) until focused.</summary>
+    public static CombatTimer Default(LandMark.Combat.CombatEffect e) =>
+        new() { UntilFocused = e is LandMark.Combat.CombatEffect.Scram or LandMark.Combat.CombatEffect.Disrupt };
+
+    public CombatTimer Clamped() => this with
+    {
+        Focused = Math.Clamp(Focused, FocusedMin, FocusedMax),
+        Background = Math.Clamp(Background, BackgroundMin, BackgroundMax),
+    };
 }
 
 /// <summary>

@@ -15,6 +15,12 @@ public enum AudioSetup
 public sealed record AudioDevice(string Id, string Name);
 
 /// <summary>
+/// Playback can't open because of how the system is set up (Windows' default output is VB-Cable itself), not
+/// because a device is busy or still connecting. Turning client audio on reports it instead of waiting.
+/// </summary>
+public sealed class AudioSetupException(string message) : InvalidOperationException(message);
+
+/// <summary>
 /// Client audio through LandMark: capture each EVE client's sound separately, silence the original, and play
 /// LandMark's mix. Windows: per-process loopback capture, with EVE (exefile.exe) sent to VB-Cable through the
 /// per-app output setting. macOS: Core Audio process taps, which silence the original themselves.
@@ -29,6 +35,8 @@ public interface IClientAudioPlatform : IDisposable
 
     IReadOnlyList<AudioDevice> OutputDevices();
     string DefaultOutputName();
+    /// <summary>The system default output's ID (as in <see cref="OutputDevices"/>), or null if there is none.</summary>
+    string? DefaultOutputId();
 
     /// <summary>Sends a client's original sound away from the speakers (Windows: to VB-Cable). False if refused.</summary>
     bool Route(uint pid);

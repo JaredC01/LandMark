@@ -65,6 +65,7 @@ internal sealed class DemoAudio : IClientAudioPlatform
     public string SetupNote => "";
     public IReadOnlyList<AudioDevice> OutputDevices() => [new("demo", "Speakers")];
     public string DefaultOutputName() => "Speakers";
+    public string? DefaultOutputId() => null;
     public bool Route(uint pid) => true;
     public void Unroute(uint pid) { }
     public bool IsRouted(uint pid) => true;

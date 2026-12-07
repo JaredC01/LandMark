@@ -776,9 +776,9 @@ internal sealed class MonitorCanvas : Control
         if (_engine.StackFor(layout, name) is { } members)
         {
             int i = _engine.StackIndex(layout, name);
-            items.Add(MenuItem("Move to front of stack (1)", () => NameAction?.Invoke(name, "stack-front"), i > 0));
-            items.Add(MenuItem("Move up in stack", () => NameAction?.Invoke(name, "stack-up"), i > 0));
-            items.Add(MenuItem("Move down in stack", () => NameAction?.Invoke(name, "stack-down"), i < members.Count - 1));
+            items.Add(MenuItem("Move to Front of Stack (1)", () => NameAction?.Invoke(name, "stack-front"), i > 0));
+            items.Add(MenuItem("Move Up in Stack", () => NameAction?.Invoke(name, "stack-up"), i > 0));
+            items.Add(MenuItem("Move Down in Stack", () => NameAction?.Invoke(name, "stack-down"), i < members.Count - 1));
             items.Add(new Separator());
         }
         items.Add(MenuItem("Unassign", () => NameAction?.Invoke(name, "unassign"), true));
@@ -842,7 +842,7 @@ internal sealed class MonitorCanvas : Control
         if (moved.Count > 0)
             msg += $" {string.Join(", ", moved.Select(m => $"{m.Name} moved to {Engine.ZonePhrase(m.Zone)}"))} to make room.";
         if (refused.Count > 0) msg += $" {Who(refused)} stayed where {(refused.Count == 1 ? "it was" : "they were")}. {fullNote}";
-        if (names.Any(_engine.IsRunning)) msg += " Click Move now or Apply layout to place running clients.";
+        if (names.Any(_engine.IsRunning)) msg += " Click Move Now or Apply Layout to place running clients.";
         return msg;
     }
 }

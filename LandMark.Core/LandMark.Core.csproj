@@ -25,9 +25,5 @@
     <PackageReference Include="NAudio.Core" Version="2.4.0" />
   </ItemGroup>
 
-  <ItemGroup>
-    <!-- Module cycle times for combat alerts, from EVE's ESI (tools/make-cycle-times.ps1). -->
-    <EmbeddedResource Include="Resources\cycle-times.json" LogicalName="cycle-times.json" />
-  </ItemGroup>
 
 </Project>

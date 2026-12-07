@@ -80,13 +80,21 @@ internal sealed class LayoutList : Border
         Focusable = true;
 
         var title = new TextBlock { Text = "Layouts", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-        var add = new TextBlock
+        // A small blue button: the list's main action, so it stands out from the plain buttons elsewhere.
+        var addHover = Palette.IsDark ? new SolidColorBrush(Color.FromRgb(36, 72, 108)) : new SolidColorBrush(Color.FromRgb(214, 232, 249));
+        var add = new Border
         {
-            Text = "+ New layout",
-            Foreground = Palette.AccentText,
+            Background = Palette.AccentFill,
+            BorderBrush = Palette.AccentBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(9, 3),
             Cursor = Draw.Hand,
             VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { Text = "+ New Layout", Foreground = Palette.AccentText },
         };
+        add.PointerEntered += (_, _) => add.Background = addHover;
+        add.PointerExited += (_, _) => add.Background = Palette.AccentFill;
         add.PointerPressed += (_, e) => { e.Handled = true; NewRequested?.Invoke(); };
         var head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(4, 0, 2, 6) };
         head.Children.Add(title);

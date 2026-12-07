@@ -93,6 +93,16 @@ public sealed class WindowsClientAudio : IClientAudioPlatform
         catch { return "the default output"; }
     }
 
+    public string? DefaultOutputId()
+    {
+        try
+        {
+            using var en = new MMDeviceEnumerator();
+            return en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia).ID;
+        }
+        catch { return null; }
+    }
+
     public bool Route(uint pid)
     {
         try
@@ -186,12 +196,28 @@ public sealed class WindowsClientAudio : IClientAudioPlatform
         }
         device ??= en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
         if (IsCable(device))
-            throw new InvalidOperationException(string.IsNullOrEmpty(deviceId)
+            throw new AudioSetupException(string.IsNullOrEmpty(deviceId)
                 ? "Windows' default output is VB-Cable. Set your speakers or headset as the default in Windows, or choose them under Play on."
                 : "The output can't be VB-Cable itself.");
         var player = new WasapiOut(device, AudioClientShareMode.Shared, true, PlaybackLatencyMs);
-        player.Init(new FillProvider(fill));
-        player.Play();
+        try
+        {
+            player.Init(new FillProvider(fill));
+            player.Play();
+        }
+        catch
+        {
+            player.Dispose();
+            throw;
+        }
+        // Playback that dies on its own (device invalidated, taken by another app) counts as an output change,
+        // so LandMark reopens it. A normal Dispose stops it with no exception.
+        player.PlaybackStopped += (_, e) =>
+        {
+            if (e.Exception == null) return;
+            Log.Write($"Client audio playback stopped: {e.Exception.Message}");
+            _outputsChanged?.Invoke();
+        };
         Log.Write($"Client audio plays on {device.FriendlyName}.");
         return player;
     }

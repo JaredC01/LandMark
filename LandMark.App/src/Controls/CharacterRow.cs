@@ -256,7 +256,7 @@ internal sealed class CharacterRow : Border
                 // Narrow column (Windows only): "Default" alone, in a compact dropdown; what it means right now is in the tooltip.
                 var combo = new CompactDropdown(new[] { "Default", "Show", "Hide" }, (int)info.Pref) { Width = TaskbarWidth - 10 };
                 combo.Changed += i => TaskbarChanged?.Invoke(Character, (TaskbarPref)i);
-                ToolTip.SetTip(combo, $"Fixed window clients: show or cover the taskbar on this monitor.\nDefault follows the monitor's setting on the map (now: {(info.MonitorDefaultOn ? "Show taskbar" : "Hide taskbar")}).");
+                ToolTip.SetTip(combo, $"Fixed window clients: show or cover the taskbar on this monitor.\nDefault follows the monitor's setting in the layout (now: {(info.MonitorDefaultOn ? "Show taskbar" : "Hide taskbar")}).");
                 Next(combo);
             }
         }
@@ -265,29 +265,29 @@ internal sealed class CharacterRow : Border
         // for Fixed Window clients where the OS lets LandMark resize them (not macOS).
         bool canMove = info.Running && info.Assigned && info.ViewingActive;
         bool canReset = info.Running && !info.Minimized && info.Mode == ClientMode.FixedWindow && !info.FillsDisplay;
-        Next(canMove ? MakeButton("Move now", "move") : new Panel());
-        Next(canReset ? MakeButton("Reset size", "reset") : new Panel());
+        Next(canMove ? MakeButton("Move Now", "move") : new Panel());
+        Next(canReset ? MakeButton("Reset Size", "reset") : new Panel());
 
         // Right-click menu
         var items = new List<Control>();
-        if (canMove) items.Add(MenuItem("Move now", () => ActionRequested?.Invoke(Character, "move")));
-        if (canReset) items.Add(MenuItem("Reset size", () => ActionRequested?.Invoke(Character, "reset")));
+        if (canMove) items.Add(MenuItem("Move Now", () => ActionRequested?.Invoke(Character, "move")));
+        if (canReset) items.Add(MenuItem("Reset Size", () => ActionRequested?.Invoke(Character, "reset")));
         if (info.Assigned) items.Add(MenuItem("Unassign", () => ActionRequested?.Invoke(Character, "unassign")));
         if (info.StackIndex >= 0)
         {
             items.Add(new Separator());
-            items.Add(MenuItem("Move to front of stack (1)", () => ActionRequested?.Invoke(Character, "stack-front"), info.StackIndex > 0));
-            items.Add(MenuItem("Move up in stack", () => ActionRequested?.Invoke(Character, "stack-up"), info.StackIndex > 0));
-            items.Add(MenuItem("Move down in stack", () => ActionRequested?.Invoke(Character, "stack-down"), info.StackIndex < info.StackCount - 1));
+            items.Add(MenuItem("Move to Front of Stack (1)", () => ActionRequested?.Invoke(Character, "stack-front"), info.StackIndex > 0));
+            items.Add(MenuItem("Move Up in Stack", () => ActionRequested?.Invoke(Character, "stack-up"), info.StackIndex > 0));
+            items.Add(MenuItem("Move Down in Stack", () => ActionRequested?.Invoke(Character, "stack-down"), info.StackIndex < info.StackCount - 1));
             items.Add(new Separator());
         }
-        var followItem = MenuItem("Include in Show All / Hide All (this layout)", () => FollowChanged?.Invoke(Character, !info.Follows));
+        var followItem = MenuItem("Include in Show All / Hide All (This Layout)", () => FollowChanged?.Invoke(Character, !info.Follows));
         followItem.ToggleType = MenuItemToggleType.CheckBox;
         followItem.IsChecked = info.Follows;
         items.Add(followItem);
         items.Add(new Separator());
         items.Add(MenuItem("Nickname…", () => ActionRequested?.Invoke(Character, "nickname")));
-        items.Add(MenuItem("Forget character", () => ActionRequested?.Invoke(Character, "forget")));
+        items.Add(MenuItem("Forget Character", () => ActionRequested?.Invoke(Character, "forget")));
         ContextMenu = new ContextMenu { ItemsSource = items };
     }
 
@@ -298,7 +298,7 @@ internal sealed class CharacterRow : Border
             var side = new SideSwitch { Side = audio.Side, ReadOnly = audio.SideFromMonitor };
             side.Changed += s => SideChanged?.Invoke(Character, s);
             ToolTip.SetTip(side, audio.SideFromMonitor
-                ? "Set by this client's monitor (Settings › Audio side: By monitor)."
+                ? "Set by this client's monitor (Settings › Audio Side: By monitor)."
                 : "Which ear this character is heard in.");
             Next(side);
         }

@@ -102,7 +102,7 @@ internal static class Dialogs
     {
         var existing = new HashSet<string>(existingNames, StringComparer.OrdinalIgnoreCase);
         (string, Engine.LayoutStart)? result = null;
-        var w = MakeWindow("New layout");
+        var w = MakeWindow("New Layout");
 
         var name = new TextBox { Text = suggestedName, Width = 380, Margin = new Thickness(0, 4, 0, 2) };
         var error = new TextBlock { Foreground = Palette.ErrorText, Margin = new Thickness(0, 0, 0, 8) };
@@ -154,7 +154,7 @@ internal static class Dialogs
     public static async Task<IReadOnlyList<(nint Handle, string Name)>?> CloseClientsAsync(Window? owner, IReadOnlyList<(nint Handle, string Name)> clients, Func<string, string>? display = null)
     {
         IReadOnlyList<(nint, string)>? result = null;
-        var w = MakeWindow("Close EVE clients?");
+        var w = MakeWindow("Close EVE Clients?");
         var panel = new StackPanel { Margin = new Thickness(14) };
         panel.Children.Add(new TextBlock
         {
@@ -174,7 +174,7 @@ internal static class Dialogs
         }
 
         // Cancel is the default: Enter or Esc closes nothing.
-        var close = MakeButton("Close clients");
+        var close = MakeButton("Close Clients");
         var cancel = MakeButton("Cancel", isDefault: true, isCancel: true);
         panel.Children.Add(ButtonRow(close, cancel));
         w.Content = panel;
@@ -182,7 +182,7 @@ internal static class Dialogs
         void Update()
         {
             int n = boxes.Count(b => b.Box.IsChecked == true);
-            close.Content = n == 0 ? "Close clients" : $"Close {n} client{(n == 1 ? "" : "s")}";
+            close.Content = n == 0 ? "Close Clients" : $"Close {n} Client{(n == 1 ? "" : "s")}";
             close.IsEnabled = n > 0;
         }
         foreach (var (box, _) in boxes) box.IsCheckedChanged += (_, _) => Update();

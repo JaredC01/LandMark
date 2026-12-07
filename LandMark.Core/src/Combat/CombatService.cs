@@ -38,7 +38,7 @@ public sealed class CombatService : IDisposable
     public IReadOnlyDictionary<nint, HashSet<CombatEffect>> Active => _active;
 
     /// <summary>
-    /// Recent system changes by character (Settings › Combat alerts › Show when a stacked character changes systems):
+    /// Recent system changes by character (Settings › Combat Alerts › Show when a stacked character changes systems):
     /// each lasts <see cref="CombatAlertSettings.StackJumpSeconds"/>, or until that character's client is brought to the
     /// front. The overlays show them only for characters behind others in a stack.
     /// </summary>
@@ -66,7 +66,6 @@ public sealed class CombatService : IDisposable
 
     public void Start()
     {
-        Log.Write($"Combat alerts: {CycleTimes.Count} module cycle times loaded.");
         _timer.Start();
     }
 
@@ -112,7 +111,6 @@ public sealed class CombatService : IDisposable
 
         if (enabled)
         {
-            _tracker.DamageTimeout = TimeSpan.FromSeconds(Settings.DamageSeconds);
             var jumpsBefore = string.Join("|", _jumps.Select(kv => $"{kv.Key}>{kv.Value.To}"));
             foreach (var (character, line) in _reader.ReadNew())
             {
@@ -122,16 +120,12 @@ public sealed class CombatService : IDisposable
                     _jumps[character] = new JumpNote(ev.From, ev.To, now + TimeSpan.FromSeconds(Settings.StackJumpSeconds));
             }
 
-            // Bringing a client to the front counts as seeing its Scram / Disruption, and its system change.
+            // The client you're in uses each effect's Focused time; bringing it forward also counts as seeing its system change.
             uint fg = _windows.ForegroundProcessId();
             var focused = _engine.Clients.FirstOrDefault(c => c.Pid == fg && c.Character != null)?.Character;
             if (focused != _focused)
             {
-                if (focused != null)
-                {
-                    _tracker.Focused(focused);
-                    _jumps.Remove(focused);
-                }
+                if (focused != null) _jumps.Remove(focused);
                 _focused = focused;
             }
             foreach (var gone in _jumps.Where(kv => kv.Value.Until <= now || !Settings.StackJumps).Select(kv => kv.Key).ToList())
@@ -141,7 +135,8 @@ public sealed class CombatService : IDisposable
             foreach (var c in _engine.Clients)
             {
                 if (c.Character == null) continue;
-                var set = _tracker.Active(c.Character, now);
+                bool inThisOne = focused != null && string.Equals(c.Character, focused, StringComparison.OrdinalIgnoreCase);
+                var set = _tracker.Active(c.Character, inThisOne, Settings.TimerOf, now);
                 var layout = _engine.ActiveLayout;
                 set.RemoveWhere(e => !Settings.Watches(e) || !Engine.CombatOn(layout, c.Character, e));
                 if (set.Count > 0) next[c.Handle] = set;

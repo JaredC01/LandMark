@@ -91,7 +91,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         MinHeight = 420;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
-        _applyButton = MakeButton("Reapply layout", ApplyClicked);
+        _applyButton = MakeButton("Reapply Layout", ApplyClicked);
 
         var page = _page;
         page.Children.Add(BuildPermissionBanner());
@@ -220,7 +220,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         {
             ShowLayoutPage();
             _engine.ViewLayout(layout);
-            SetNote(layout == _engine.ActiveLayout ? "" : $"Viewing \"{layout.Name}\". Nothing moves until you click Apply layout.");
+            SetNote(layout == _engine.ActiveLayout ? "" : $"Viewing \"{layout.Name}\". Nothing moves until you click Apply Layout.");
         };
         _layoutList.ApplyRequested += layout => { ShowLayoutPage(); ApplyLayout(layout); };
         _layoutList.SettingsRequested += () => ShowSettings();
@@ -257,7 +257,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         title.Children.Add(_viewTag);
         bar.Children.Add(title);
 
-        var save = MakeButton("Save client positions", () =>
+        var save = MakeButton("Save Client Positions", () =>
         {
             int n = _engine.Capture();
             SetNote(n == 0
@@ -298,7 +298,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         var items = new List<Control>();
         if (layout != _engine.ActiveLayout)
         {
-            var apply = new MenuItem { Header = "Apply layout" };
+            var apply = new MenuItem { Header = "Apply Layout" };
             apply.Click += (_, _) => ApplyLayout(layout);
             items.Add(apply);
             items.Add(new Separator());
@@ -407,12 +407,12 @@ internal sealed partial class MainWindow : Window, IDragHost
         panel.Children.Add(InfoBox("Show / Hide Client",
             Bullet($"Show All and Hide All in the {menu} (and on Macro Deck) only act on the included characters."),
             Bullet("Skipped characters are left as they are. Window placement isn't affected."),
-            Bullet(Pieces(_applyText, Link("Settings", () => ShowSettings(1), "Opens Settings › Layouts & windows."), Plain(".")))));
+            Bullet(Pieces(_applyText, Link("Settings", () => ShowSettings(1), "Opens Settings › Layouts & Windows."), Plain(".")))));
         _combatInfo = InfoBox("Combat",
             Bullet("Which combat alerts each character gets in this layout. Click a square to turn one on or off."),
             Bullet("Turning off Incoming Damage suits a character that's meant to take hits, like a ratting or mining alt."),
             Bullet(Pieces(Plain("An effect unticked in Watch for never shows, whatever is set here. "),
-                Link("Combat alerts settings", () => ShowSettings(4), "Opens Settings › Combat alerts."), Plain("."))));
+                Link("Combat Alerts settings", () => ShowSettings(4), "Opens Settings › Combat Alerts."), Plain("."))));
         _combatInfo.IsVisible = _store.Settings.CombatAlerts.Enabled;
         _stackInfo = InfoBox("Stack",
             Bullet("Characters with the same spot on a monitor share it as a stack, numbered on each spot. 1 is in front after applying a layout."),
@@ -427,7 +427,7 @@ internal sealed partial class MainWindow : Window, IDragHost
                 Link("Turn on Dock auto-hide in Settings", () => _app.Shell.OpenDockSettings(),
                     "Opens System Settings > Desktop & Dock. Turn on Automatically hide and show the Dock."),
                 Plain(" to give them the full height."));
-            panel.Children.Add(InfoBox("Menu bar and Dock",
+            panel.Children.Add(InfoBox("Menu Bar and Dock",
                 Bullet("Fixed window clients always fill their display, and the menu bar can show over their top edge while another app is active."),
                 Bullet(dock)));
         }
@@ -450,9 +450,9 @@ internal sealed partial class MainWindow : Window, IDragHost
     {
         var hk = _store.Settings.CycleHotkey;
         _stackHotkeyLine.Content = hk == null
-            ? Pieces(Plain("The Cycle stacked clients hotkey brings the next running one in the stack you are in to the front and gives it focus. It's off until you "),
+            ? Pieces(Plain("The Cycle Stacked Clients hotkey brings the next running one in the stack you are in to the front and gives it focus. It's off until you "),
                 Link("set it in Settings", () => ShowSettings(0), "Opens Settings › General."), Plain("."))
-            : Pieces(Plain($"Cycle stacked clients ({hk.Display}) brings the next running one in the stack you are in to the front and gives it focus. "),
+            : Pieces(Plain($"Cycle Stacked Clients ({hk.Display}) brings the next running one in the stack you are in to the front and gives it focus. "),
                 Link("Change it in Settings", () => ShowSettings(0), "Opens Settings › General."), Plain("."));
     }
 
@@ -552,7 +552,7 @@ internal sealed partial class MainWindow : Window, IDragHost
 
     // ───────────────────────────── Settings page ─────────────────────────────
 
-    private static readonly string[] SectionNames = { "General", "Layouts & windows", "Characters", "Client audio", "Combat alerts", "About" };
+    private static readonly string[] SectionNames = { "General", "Layouts & Windows", "Characters", "Client Audio", "Combat Alerts", "About" };
 
     /// <summary>
     /// The Settings page, shown in place of the layout page by ⚙ Settings (and Settings… ⌘, on a Mac): the
@@ -742,7 +742,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         };
     }
 
-    private static string HotkeyName(HotkeyAction a) => a == HotkeyAction.CycleStack ? "Cycle stacked clients" : "Reapply layout";
+    private static string HotkeyName(HotkeyAction a) => a == HotkeyAction.CycleStack ? "Cycle Stacked Clients" : "Reapply Layout";
 
     /// <summary>A muted line in the Hotkeys group; by default lined up under the hotkey box.</summary>
     private static TextBlock HotkeyNote(string text, double indent = SettingLabelWidth + 8) => new()
@@ -784,7 +784,7 @@ internal sealed partial class MainWindow : Window, IDragHost
     private Control BuildLayoutSettings()
     {
         var s = _store.Settings;
-        // How "Save client positions" records each client
+        // How "Save Client Positions" records each client
         var capture = new ComboBox { ItemsSource = new[] { "Nearest zone", "Exact position and size" }, SelectedIndex = (int)s.CaptureMode, Width = 210 };
         capture.SelectionChanged += (_, _) =>
         {
@@ -804,7 +804,7 @@ internal sealed partial class MainWindow : Window, IDragHost
             Spacing = 10,
             Children =
             {
-                Cell("When saving client positions", capture),
+                Cell("When Saving Client Positions", capture),
                 Check("Put fixed window clients back if EVE moves them after a restore or a mode change", s.RestoreGuard, on =>
                 {
                     _store.Settings.RestoreGuard = on;
@@ -847,8 +847,8 @@ internal sealed partial class MainWindow : Window, IDragHost
             new Run(" with tokens of help from Claude Code."),
         };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        buttons.Children.Add(MakeButton("Open log folder", () => _app.Shell.OpenFolder(SettingsStore.Folder)));
-        buttons.Children.Add(MakeButton("Copy version info", () => _ = CopyVersionInfoAsync()));
+        buttons.Children.Add(MakeButton("Open Log Folder", () => _app.Shell.OpenFolder(SettingsStore.Folder)));
+        buttons.Children.Add(MakeButton("Copy Version Info", () => _ = CopyVersionInfoAsync()));
         var lines = new StackPanel { Spacing = 4, Children = { about, credit } };
         return new StackPanel { Spacing = 10, Children = { lines, buttons } };
     }
@@ -868,6 +868,7 @@ internal sealed partial class MainWindow : Window, IDragHost
     private readonly CheckBox _audioMute = new() { Content = "Mute them" };
     private readonly Border _audioWarning = new();
     private readonly TextBlock _audioWarningText = new();
+    private readonly TextBlock _audioOutputNote = new();
     private List<AudioDevice> _audioDevices = new();
     private bool _audioUpdating;
 
@@ -899,12 +900,12 @@ internal sealed partial class MainWindow : Window, IDragHost
 
         _audioSetup.Margin = new Thickness(28, 2, 0, 0);
         _audioSetup.Children.Add(MakeButton("Get VB-Cable…", () => _ = OpenLinkAsync("https://vb-audio.com/Cable/")));
-        _audioSetup.Children.Add(MakeButton("Check again", RefreshAll));
+        _audioSetup.Children.Add(MakeButton("Check Again", RefreshAll));
 
         _audioStatus.VerticalAlignment = VerticalAlignment.Center;
         _audioOutput.SelectionChanged += (_, _) =>
         {
-            if (_audioUpdating || _audioOutput.SelectedIndex < 0) return;
+            if (_audioUpdating || _audioOutput.SelectedIndex < 0 || _audioOutput.SelectedIndex > _audioDevices.Count) return;
             string? id = _audioOutput.SelectedIndex == 0 ? null : _audioDevices[_audioOutput.SelectedIndex - 1].Id;
             _app.Audio.SetOutput(id);
         };
@@ -945,7 +946,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         _audioWarningText.VerticalAlignment = VerticalAlignment.Center;
         var warnGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
         warnGrid.Children.Add(_audioWarningText);
-        var reroute = MakeButton("Send EVE to VB-Cable again", () => { _app.Audio.Reroute(); RefreshAll(); });
+        var reroute = MakeButton("Send EVE to VB-Cable Again", () => { _app.Audio.Reroute(); RefreshAll(); });
         Grid.SetColumn(reroute, 1);
         warnGrid.Children.Add(reroute);
         _audioWarning.Child = warnGrid;
@@ -957,7 +958,11 @@ internal sealed partial class MainWindow : Window, IDragHost
         _audioWarning.Margin = new Thickness(28, 0, 0, 0);
 
         _audioOptions.Children.Add(Indented(_audioStatus, _audioOutput));
-        _audioOptions.Children.Add(Indented(Lbl("Audio side"), _audioSide));
+        _audioOutputNote.FontSize = Palette.FontSize - 1;
+        _audioOutputNote.TextWrapping = TextWrapping.Wrap;
+        _audioOutputNote.Margin = new Thickness(28, 0, 0, 0);
+        _audioOptions.Children.Add(_audioOutputNote);
+        _audioOptions.Children.Add(Indented(Lbl("Audio Side"), _audioSide));
         var quieterLabel = new Border { Width = 210, Child = _audioQuieter };
         _audioOptions.Children.Add(Indented(quieterLabel, _audioDb, _audioDbText, _audioMute));
         _audioOptions.Children.Add(_audioWarning);
@@ -998,13 +1003,19 @@ internal sealed partial class MainWindow : Window, IDragHost
 
             int n = audio.ClientCount;
             _audioStatus.Text = $"● {n} client{(n == 1 ? "" : "s")} through {(PlatformFactory.IsMac ? "LandMark" : "VB-Cable")} · play on";
-            _audioStatus.Foreground = Palette.SuccessDot;
+            _audioStatus.Foreground = audio.Playing ? Palette.SuccessDot : Palette.WarnText;
             _audioDevices = audio.OutputDevices().ToList();
             var items = new List<string> { $"Default output ({audio.DefaultOutputName()})" };
             items.AddRange(_audioDevices.Select(d => d.Name));
+            // A chosen device that isn't connected stays selected, shown as such (selecting it again changes nothing).
+            bool missing = s.AudioOutputDevice != null && _audioDevices.All(d => d.Id != s.AudioOutputDevice);
+            if (missing) items.Add($"{audio.ChosenOutputName} (not connected)");
             _audioOutput.ItemsSource = items;
-            int sel = s.AudioOutputDevice == null ? 0 : _audioDevices.FindIndex(d => d.Id == s.AudioOutputDevice) + 1;
+            int sel = s.AudioOutputDevice == null ? 0 : missing ? items.Count - 1 : _audioDevices.FindIndex(d => d.Id == s.AudioOutputDevice) + 1;
             _audioOutput.SelectedIndex = Math.Max(0, sel);
+            _audioOutputNote.Text = audio.OutputNote ?? "";
+            _audioOutputNote.Foreground = audio.Playing ? Palette.Muted : Palette.WarnText;
+            _audioOutputNote.IsVisible = audio.OutputNote != null;
 
             _audioSide.SelectedIndex = (int)s.AudioSideMode;
             _audioQuieter.IsChecked = s.AudioQuieter;
@@ -1094,13 +1105,13 @@ internal sealed partial class MainWindow : Window, IDragHost
         _viewTagText.Text = isActive ? "Active" : "Not active";
         _viewTagText.Foreground = isActive ? Palette.ActiveText : Palette.Muted;
         _viewTag.Background = isActive ? Palette.ActiveFill : Palette.NeutralTag;
-        _applyButton.Content = isActive ? "Reapply layout" : "Apply layout";
+        _applyButton.Content = isActive ? "Reapply Layout" : "Apply Layout";
         ToolTip.SetTip(_applyButton, isActive
             ? "Moves every running client to its spot in this layout again."
             : "Makes this the active layout and moves every running client to its spot.");
         _viewNote.Text = (isActive
             ? "This is the active layout."
-            : "You're viewing a layout that isn't active. Click Apply layout to use it.")
+            : "You're viewing a layout that isn't active. Click Apply Layout to use it.")
             + " Changes save to this layout automatically.";
     }
 
@@ -1574,7 +1585,7 @@ internal sealed partial class MainWindow : Window, IDragHost
 
     private async Task RenameLayoutAsync(Layout layout)
     {
-        var name = (await Dialogs.PromptAsync(this, "Rename layout", "Layout name", layout.Name))?.Trim();
+        var name = (await Dialogs.PromptAsync(this, "Rename Layout", "Layout name", layout.Name))?.Trim();
         if (string.IsNullOrWhiteSpace(name) || name == layout.Name) return;
         if (NameTaken(name, layout))
         {

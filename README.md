@@ -13,21 +13,21 @@ LandMark is built first for multiboxers who spread their clients across **two or
 
 ## What it does
 
-- **Layouts** – Drag characters onto your monitors: corners give quarters, edges give halves, the center gives full screen. Or click **Save client positions** to keep where your windows are right now. Each layout is saved and applied with a simple click.
+- **Layouts** – Drag characters onto your monitors: corners give quarters, edges give halves, the center gives full screen. Or click **Save Client Positions** to keep where your windows are right now. Each layout is saved and applied with a simple click.
 - **Placement on login** – When a character logs in, its window moves to its spot in the active layout. Pause it any time from the tray.
-- **Stacks** – Put several characters on the same spot and switch between them with the **Cycle stacked clients** hotkey, in the order you choose. A bubble shows who you just switched to, and clients behind it show a bubble when they change systems (on by default, with a setting to turn it off).
+- **Stacks** – Put several characters on the same spot and switch between them with the **Cycle Stacked Clients** hotkey, in the order you choose. A bubble shows who you just switched to, and clients behind it show a bubble when they change systems (on by default, with a setting to turn it off).
 - **Nicknames** – Give each character a nickname ("Scout", "Logi") to show in your layouts, in stack tags and alerts, and in the tray, for example while recording without showing character names.
 - **Show All / Hide All** – Bring every client to the front or tuck them all away, with per-layout choices for who's included.
 - **Client audio** (optional) – Hear each client on its own side, set automatically by the monitor it's on or by hand per character (left, center or right). Shift a character's pitch so you can tell by ear which client is taking fire or warping, mute one, or make background clients quieter.
-- **Combat alerts** (optional) – A colored border lights up around a client when that character is under attack: damage, warp scrams, warp disruption, ECM jams, and energy neutralizers and nosferatu (neuts / nos) each have their own color and edge, so you know which client needs you without switching to it.
+- **Combat alerts** (optional) – A colored border lights up around a client when that character is under attack: damage, warp scrams, warp disruption, ECM jams, and energy neutralizers and nosferatu (neuts / nos) each have their own color and edge, so you know which client needs you without switching to it. Each effect has its own times for the client you're in and for the others.
 - **Macro Deck 3 and the command line** – Apply layouts, show or hide clients, cycle stacks and more from a [Macro Deck 3](https://github.com/Macro-Deck-App/Macro-Deck) button deck or a script. The [LandMark Macro Deck plugin](https://github.com/JaredC01/LandMark-Macro-Deck-Plugin) is a separate download.
 
 ## Screenshots
 
 | | |
 |:---:|:---:|
-| <img src="docs/images/mining-layout.png" width="400" alt="A Mining Layout"><br>A Mining Layout, sorted by monitor | <img src="docs/images/combat-settings.png" width="400" alt="Combat alert settings"><br>Combat alerts: colors, edges and a color-blindness check |
-| <img src="docs/images/client-audio.png" width="400" alt="Client audio settings"><br>Client audio | <img src="docs/images/hotkeys.png" width="400" alt="Hotkey settings"><br>Hotkeys: Reapply layout and Cycle stacked clients |
+| <img src="docs/images/mining-layout.png" width="400" alt="A Mining Layout"><br>A Mining Layout, sorted by monitor | <img src="docs/images/combat-settings.png" width="400" alt="Combat alert settings"><br>Combat Alerts: colors, edges, times and a color-blindness check |
+| <img src="docs/images/client-audio.png" width="400" alt="Client audio settings"><br>Client Audio | <img src="docs/images/hotkeys.png" width="400" alt="Hotkey settings"><br>Hotkeys: Reapply Layout and Cycle Stacked Clients |
 
 <sub>Screenshots use made-up characters and layouts.</sub>
 
@@ -65,8 +65,8 @@ After installing a newer version on a Mac, allow Accessibility again (remove Lan
 
 1. Start LandMark. It lives in the system tray (the menu bar on a Mac).
 2. Log in to your characters. Each one appears in LandMark's character list.
-3. Drag each character onto a monitor, then click **Apply layout**.
-4. From now on, each character lands in its spot when it logs in. Make more layouts with **+ New layout**.
+3. Drag each character onto a monitor, then click **Apply Layout**.
+4. From now on, each character lands in its spot when it logs in. Make more layouts with **+ New Layout**.
 
 LandMark recognizes each client by the character name EVE puts in its window title ("EVE - Name") once a character logs in; no EVE setting is needed.
 

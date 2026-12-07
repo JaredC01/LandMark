@@ -56,7 +56,7 @@ internal sealed class App : Application
         fluent.Palettes[ThemeVariant.Light] = new Avalonia.Themes.Fluent.ColorPaletteResources { Accent = Palette.AccentBorderColor };
         fluent.Palettes[ThemeVariant.Dark] = new Avalonia.Themes.Fluent.ColorPaletteResources { Accent = Palette.AccentBorderColor };
         Styles.Add(fluent);
-        // The color pickers in Settings › Combat alerts.
+        // The color pickers in Settings › Combat Alerts.
         Styles.Add(new Avalonia.Markup.Xaml.Styling.StyleInclude(new Uri("avares://LandMark/"))
         {
             Source = new Uri("avares://Avalonia.Controls.ColorPicker/Themes/Fluent/Fluent.xaml"),
@@ -151,9 +151,9 @@ internal sealed class App : Application
         }
         Shell.SetStartAtLogin(_store.Settings.StartWithWindows);
         if (_store.Settings.ReapplyHotkey is { } hk && !Shell.SetHotkey(HotkeyAction.Reapply, hk))
-            OnStatus($"Your Reapply layout hotkey ({hk.Display}) couldn't be registered because another app is using it.", true);
+            OnStatus($"Your Reapply Layout hotkey ({hk.Display}) couldn't be registered because another app is using it.", true);
         if (_store.Settings.CycleHotkey is { } ck && !Shell.SetHotkey(HotkeyAction.CycleStack, ck))
-            OnStatus($"Your Cycle stacked clients hotkey ({ck.Display}) couldn't be registered because another app is using it.", true);
+            OnStatus($"Your Cycle Stacked Clients hotkey ({ck.Display}) couldn't be registered because another app is using it.", true);
 
         // macOS asks once for Accessibility permission; the window shows a reminder until it's granted.
         Shell.HasWindowAccess(prompt: true);
@@ -167,6 +167,7 @@ internal sealed class App : Application
 #endif
         Audio = new LandMark.Audio.AudioService(_store, _engine, Windows, audioPlatform, new AvaloniaScheduler());
         Audio.Changed += () => _window?.RequestRefresh();
+        Audio.OutputLost += message => Shell.Notify("Cannot output client audio", message);
         Audio.Start();
         // Combat alerts (off by default): borders around clients the game logs show under attack.
         Combat = new LandMark.Combat.CombatService(_store, _engine, Windows, new AvaloniaScheduler());
@@ -318,9 +319,9 @@ internal sealed class App : Application
             item.IsChecked = name == _store.Settings.ActiveLayout;
             load.Items.Add(item);
         }
-        menu.Items.Add(new NativeMenuItem("Load layout") { Menu = load });
+        menu.Items.Add(new NativeMenuItem("Load Layout") { Menu = load });
 
-        var pause = Item("Pause auto-placement", () => SetPaused(!_store.Settings.Paused));
+        var pause = Item("Pause Auto-Placement", () => SetPaused(!_store.Settings.Paused));
         pause.ToggleType = MenuItemToggleType.CheckBox;
         pause.IsChecked = _store.Settings.Paused;
         menu.Items.Add(pause);
@@ -456,7 +457,7 @@ internal sealed class App : Application
                 break;
 #endif
             case "combat-test":
-                // Same as Settings › Combat alerts › Test on my clients.
+                // Same as Settings › Combat Alerts › Test on My Clients.
                 Combat.StartTest();
                 message = "Combat alert test started.";
                 break;
