@@ -13,10 +13,10 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>LandMark</AssemblyName>
     <RootNamespace>LandMark</RootNamespace>
-    <Version>0.3.0</Version>
-    <AssemblyVersion>0.3.0.0</AssemblyVersion>
-    <FileVersion>0.3.0.0</FileVersion>
-    <InformationalVersion>0.3.0</InformationalVersion>
+    <Version>0.3.1</Version>
+    <AssemblyVersion>0.3.1.0</AssemblyVersion>
+    <FileVersion>0.3.1.0</FileVersion>
+    <InformationalVersion>0.3.1</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>LandMark</Product>
     <Description>Bookmark your clients. Land at zero every launch. A window manager for EVE Online.</Description>
@@ -64,5 +64,16 @@
     <EmbeddedResource Include="..\assets\LandMarkPaused.ico" LogicalName="LandMarkPaused.ico" />
     <EmbeddedResource Include="..\assets\LandMark.png" LogicalName="LandMark.png" />
   </ItemGroup>
+
+  <!-- Release builds carry their own .NET runtime, so an older SDK would ship an older runtime and its
+       security fixes would be missing. Stop the build if the bundled runtime is older than this.
+       10.0.16 fixes CVE-2026-135352. Raise it when a later runtime fixes another security issue. -->
+  <PropertyGroup>
+    <LandMarkMinRuntime>10.0.16</LandMarkMinRuntime>
+  </PropertyGroup>
+  <Target Name="LandMarkCheckRuntime" AfterTargets="ProcessFrameworkReferences" Condition="'$(SelfContained)' == 'true'">
+    <Error Condition="'%(RuntimePack.FrameworkName)' == 'Microsoft.NETCore.App' and $([MSBuild]::VersionLessThan('%(RuntimePack.NuGetPackageVersion)', '$(LandMarkMinRuntime)'))"
+           Text="This build would bundle .NET runtime %(RuntimePack.NuGetPackageVersion), but LandMark needs $(LandMarkMinRuntime) or later for its security fixes. Install the latest .NET 10 SDK from https://dotnet.microsoft.com/download/dotnet/10.0 and build again." />
+  </Target>
 
 </Project>
