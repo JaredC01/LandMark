@@ -248,7 +248,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         _viewName.VerticalAlignment = VerticalAlignment.Center;
         _viewTagText.FontSize = Palette.FontSize * 0.86;
         _viewTag.Child = _viewTagText;
-        _viewTag.CornerRadius = new CornerRadius(3);
+        _viewTag.CornerRadius = new CornerRadius(Draw.ControlRadius);
         _viewTag.Padding = new Thickness(6, 1);
         _viewTag.VerticalAlignment = VerticalAlignment.Center;
         var title = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto"), ColumnSpacing = 8, VerticalAlignment = VerticalAlignment.Center };
@@ -575,7 +575,7 @@ internal sealed partial class MainWindow : Window, IDragHost
             var item = new Border
             {
                 Height = 30,
-                CornerRadius = new CornerRadius(4),
+                CornerRadius = new CornerRadius(Draw.ControlRadius),
                 Padding = new Thickness(12, 0, 6, 0),
                 Cursor = new Cursor(StandardCursorType.Hand),
                 Child = new TextBlock { Text = SectionNames[i], VerticalAlignment = VerticalAlignment.Center },
@@ -691,7 +691,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         _restartNote.IsVisible = false;
 
         // Hotkeys: Reapply layout and Cycle stacked clients, both off until set. Each sentence on its own line.
-        var example = Mac ? "⌃⌥⇧F12" : "Ctrl + Alt + Shift + F12";
+        var example = Mac ? "Control + Option + Shift + F12" : "Ctrl + Alt + Shift + F12";
         var hotkeys = new StackPanel
         {
             Spacing = 6,
@@ -704,18 +704,15 @@ internal sealed partial class MainWindow : Window, IDragHost
                 HotkeyRow(HotkeyAction.Reapply, _hotkey),
                 HotkeyNote("Moves every client back to its spot in the active layout."),
                 HotkeyRow(HotkeyAction.CycleStack, _cycleHotkey),
-                HotkeyNote("Brings the next client in a stack to the front and gives it focus, in the stack's order."),
-                HotkeyNote("It works on the stack of the client you are in, or the stack under the mouse pointer."),
                 new Border
                 {
-                    Margin = new Thickness(SettingLabelWidth + 8, 4, 0, 0),
-                    Child = Check("Show who's in front after cycling", _store.Settings.CycleShowsActive, on =>
-                    {
-                        _store.Settings.CycleShowsActive = on;
-                        _store.Save();
-                    }),
+                    Margin = new Thickness(SettingLabelWidth + 8, 0, 0, 0),
+                    Child = Dots(
+                        "Brings the next client in a stack to the front and gives it focus, in the stack's order.",
+                        "It works on the stack of the client you are in, or the stack under the mouse pointer.",
+                        "A white bubble at the top of the client names who's now in front, for a moment.",
+                        "Windowed clients don't get one: their title bar already shows the name."),
                 },
-                HotkeyNote("A white bubble at the top of the client names who's now in front, for a moment."),
             },
         };
 
@@ -758,7 +755,6 @@ internal sealed partial class MainWindow : Window, IDragHost
     private Control HotkeyRow(HotkeyAction action, HotkeyBox box)
     {
         string Shown() => _app.SavedHotkey(action)?.Display ?? "Not set";
-        box.Width = 170;
         box.Text = Shown();
         box.Captured += (key, mods) => OnHotkeyCaptured(action, box, key, mods);
         box.Cancelled += () =>
@@ -766,19 +762,19 @@ internal sealed partial class MainWindow : Window, IDragHost
             box.StopRecording(Shown());
             _app.RestoreHotkeys();
         };
-        var record = MakeButton("Record", () =>
+        box.RecordRequested += () =>
         {
             _app.Shell.SuspendHotkeys();
             box.StartRecording();
-        });
-        var clear = MakeButton("Clear", () =>
+        };
+        box.ClearRequested += () =>
         {
             _app.TrySetHotkey(action, null);
             box.StopRecording("Not set");
             SetNote($"{HotkeyName(action)} hotkey cleared.");
             RefreshStackInfo();
-        });
-        return Cell(HotkeyName(action), box, record, clear);
+        };
+        return Cell(HotkeyName(action), box, box.ClearButton);
     }
 
     private Control BuildLayoutSettings()
@@ -946,14 +942,14 @@ internal sealed partial class MainWindow : Window, IDragHost
         _audioWarningText.VerticalAlignment = VerticalAlignment.Center;
         var warnGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
         warnGrid.Children.Add(_audioWarningText);
-        var reroute = MakeButton("Send EVE to VB-Cable Again", () => { _app.Audio.Reroute(); RefreshAll(); });
+        var reroute = MakeButton(OperatingSystem.IsWindows() ? "Send EVE to VB-Cable Again" : "Send EVE Through LandMark Again", () => { _app.Audio.Reroute(); RefreshAll(); });
         Grid.SetColumn(reroute, 1);
         warnGrid.Children.Add(reroute);
         _audioWarning.Child = warnGrid;
         _audioWarning.Background = Palette.WarnFill;
         _audioWarning.BorderBrush = Palette.WarnBorder;
         _audioWarning.BorderThickness = new Thickness(1);
-        _audioWarning.CornerRadius = new CornerRadius(4);
+        _audioWarning.CornerRadius = new CornerRadius(6);
         _audioWarning.Padding = new Thickness(8, 4, 4, 4);
         _audioWarning.Margin = new Thickness(28, 0, 0, 0);
 
@@ -994,7 +990,7 @@ internal sealed partial class MainWindow : Window, IDragHost
                 AudioSetup.NotSupported => "Client audio isn't available in this build yet.",
                 _ => running ? "" : audio.StartError is { } err
                     ? $"Client audio is on but couldn't start: {err}"
-                    : $"Per-client side and pitch, and optionally quieter background clients. {audio.SetupNote}",
+                    : $"Per-client side and pitch, and optionally quieter background clients. {audio.SetupNote}".TrimEnd(),
             };
             _audioNote.IsVisible = _audioNote.Text.Length > 0;
             _audioSetup.IsVisible = setup == AudioSetup.NeedsCable && !running;
@@ -1002,7 +998,7 @@ internal sealed partial class MainWindow : Window, IDragHost
             if (!running) return;
 
             int n = audio.ClientCount;
-            _audioStatus.Text = $"● {n} client{(n == 1 ? "" : "s")} through {(PlatformFactory.IsMac ? "LandMark" : "VB-Cable")} · play on";
+            _audioStatus.Text = $"● {n} client{(n == 1 ? "" : "s")} through {(OperatingSystem.IsWindows() ? "VB-Cable" : "LandMark")} · play on";
             _audioStatus.Foreground = audio.Playing ? Palette.SuccessDot : Palette.WarnText;
             _audioDevices = audio.OutputDevices().ToList();
             var items = new List<string> { $"Default output ({audio.DefaultOutputName()})" };
@@ -1134,10 +1130,12 @@ internal sealed partial class MainWindow : Window, IDragHost
         }
         bool anyFullOnly = _store.Settings.Characters.Any(_engine.AlwaysFull);
         bool anyStack = _engine.HasStacks(_engine.ViewedLayout);
+        bool anyFullscreen = _engine.ViewedLayout.Spots.Keys.Any(_engine.IsFullscreenCharacter);
         _hint.Text = _engine.GetGhosts().Count > 0
             ? "A display is disconnected. Its clients wait on the primary display and return when it reconnects. Drag its characters elsewhere, or click Forget."
             : "Drag a character onto a monitor. Corners give quadrants, edges give halves, and the center gives full."
               + (anyFullOnly ? " Fixed window clients always fill the whole display." : "")
+              + (anyFullscreen ? " Fullscreen clients stay on the display picked in EVE's settings." : "")
               + (anyStack ? " Drag a name up or down in a stack to change its order." : "");
     }
 
@@ -1292,6 +1290,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         var stack = _engine.StackFor(_engine.ViewedLayout, name);
         int stackIndex = stack == null ? -1 : _engine.StackIndex(_engine.ViewedLayout, name);
         if (stackIndex >= 0) spotText += $" · Stack {stackIndex + 1}";
+        if (spot != null && mode == ClientMode.Fullscreen) spotText += " · not moved";
         return new RowInfo(
             Running: client != null,
             Mode: mode,
@@ -1667,7 +1666,7 @@ internal sealed partial class MainWindow : Window, IDragHost
             _restartNote.IsVisible = false;
             return;
         }
-        var os = Mac ? "macOS" : "Windows";
+        var os = Mac ? "macOS" : PlatformFactory.IsLinux ? "Your desktop" : "Windows";
         _restartText.Text = mode == AppearanceMode.System && _app.SystemThemeChangedWhileRunning
             ? $"{os} switched to {(wantDark ? "dark" : "light")} mode. Restart LandMark to match. Your windows stay where they are."
             : "The new appearance applies after LandMark restarts. Your windows stay where they are.";

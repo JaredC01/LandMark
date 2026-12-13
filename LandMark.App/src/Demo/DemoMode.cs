@@ -42,7 +42,7 @@ internal sealed class DemoShell : IAppShell
     public event Action<HotkeyAction>? HotkeyPressed { add { } remove { } }
     public event Action<string?>? NotificationActivated { add { } remove { } }
     public void Start() { }
-    public string StartAtLoginLabel => PlatformFactory.IsMac ? "Open at login" : "Start with Windows";
+    public string StartAtLoginLabel => PlatformFactory.IsMac ? "Open at login" : PlatformFactory.IsLinux ? "Start at login" : "Start with Windows";
     public void SetStartAtLogin(bool enabled) { }
     public bool? TakeInstallerStartChoice() => null;
     public bool SetHotkey(HotkeyAction action, HotkeySetting? hotkey) => true;
@@ -135,6 +135,11 @@ internal sealed class DemoPlatform : IWindowPlatform
     public event Action<nint, WindowEvent>? WindowChanged { add { } remove { } }
     public void StartEvents() { }
     public bool FixedWindowFillsDisplay => Mac;
+
+    /// <summary>Full screen is composited here: an overlay over it costs nothing.</summary>
+    public bool CoveringEndsFullscreen => false;
+
+    public Rectangle? ExclusiveFullscreenArea() => null;
     public ClientMode? TaskbarSettingMode => Mac ? null : ClientMode.FixedWindow;
     public List<MonitorInfo> GetMonitors() => _monitors.Select(m => new MonitorInfo
     {
@@ -149,6 +154,8 @@ internal sealed class DemoPlatform : IWindowPlatform
     public bool IsMaximized(nint window) => false;
     public Rectangle GetRect(nint window) => _clients.TryGetValue(window, out var c) ? c.Rect : Rectangle.Empty;
     public Rectangle? GetVisibleRect(nint window) => _clients.TryGetValue(window, out var c) ? c.Rect : null;
+    public int TitleBarHeight(nint window) => 0;
+    public string GameLogFolder() => LandMark.Combat.GameLogReader.FolderOverride ?? "";
     public ClientMode DetectMode(nint window) => _clients.TryGetValue(window, out var c) ? c.Mode : ClientMode.Unknown;
 
     public MoveOutcome SetRect(nint window, Rectangle raw)
@@ -194,7 +201,9 @@ internal sealed class DemoPlatform : IWindowPlatform
     public Point? CursorPosition() => null;
     public bool? IsEveProcess(uint pid) => _clients.Values.Any(c => c.Pid == pid);
     public void PrepareOverlay(nint overlay) { }
-    public void PlaceOverlay(nint overlay, nint client, Rectangle rect) { }
+    public void PlaceOverlay(nint overlay, Rectangle rect) { }
+    public void SetOverlayShown(nint overlay, bool shown) { }
+    public void ShowOverlayWithFocus(nint client, nint show, IReadOnlyList<nint> hide) { }
     public void Dispose() { }
 }
 #endif

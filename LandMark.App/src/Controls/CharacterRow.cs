@@ -168,7 +168,7 @@ internal sealed class CharacterRow : Border
             ToolTip.SetTip(c, CombatTip);
             row.Next(c);
         }
-        if (!Mac) row.Next(Label("Taskbar", Palette.Muted));
+        if (!Mac) row.Next(Label(Words.TaskbarTitle, Palette.Muted));
         row.Next(Label("", Palette.Muted));
         row.Next(Label("", Palette.Muted));
         return row;
@@ -207,7 +207,8 @@ internal sealed class CharacterRow : Border
             Height = 46,
             Margin = new Thickness(0, 0, 8, 0),
         };
-        ToolTip.SetTip(nameCell, info.FullOnly && info.Assigned ? $"{name}\n{MonitorCanvas.FullOnlyTip}" : name);
+        ToolTip.SetTip(nameCell, info.Mode == ClientMode.Fullscreen && info.Assigned ? $"{name}\n{MonitorCanvas.FullscreenTip}"
+            : info.FullOnly && info.Assigned ? $"{name}\n{MonitorCanvas.FullOnlyTip}" : name);
         ToolTip.SetShowDelay(nameCell, 600);
         Next(nameCell);
         _bar.IsVisible = focused;
@@ -237,7 +238,7 @@ internal sealed class CharacterRow : Border
         {
             string? note = null;
             if (!info.Assigned) note = "Set after assigning";
-            else if (!info.MonitorHasTaskbar) note = "No taskbar on this display";
+            else if (!info.MonitorHasTaskbar) note = $"No {Words.Taskbar} on this display";
             else if (info.Running && info.Mode == ClientMode.Windowed) note = "Always shown";
             else if (info.Running && info.Mode == ClientMode.Fullscreen) note = "Not used in Fullscreen";
 
@@ -256,7 +257,7 @@ internal sealed class CharacterRow : Border
                 // Narrow column (Windows only): "Default" alone, in a compact dropdown; what it means right now is in the tooltip.
                 var combo = new CompactDropdown(new[] { "Default", "Show", "Hide" }, (int)info.Pref) { Width = TaskbarWidth - 10 };
                 combo.Changed += i => TaskbarChanged?.Invoke(Character, (TaskbarPref)i);
-                ToolTip.SetTip(combo, $"Fixed window clients: show or cover the taskbar on this monitor.\nDefault follows the monitor's setting in the layout (now: {(info.MonitorDefaultOn ? "Show taskbar" : "Hide taskbar")}).");
+                ToolTip.SetTip(combo, $"Fixed window clients: show or cover the {Words.Taskbar} on this monitor.\nDefault follows the monitor's setting in the layout (now: {(info.MonitorDefaultOn ? "Show" : "Hide")} {Words.Taskbar}).");
                 Next(combo);
             }
         }
@@ -265,7 +266,18 @@ internal sealed class CharacterRow : Border
         // for Fixed Window clients where the OS lets LandMark resize them (not macOS).
         bool canMove = info.Running && info.Assigned && info.ViewingActive;
         bool canReset = info.Running && !info.Minimized && info.Mode == ClientMode.FixedWindow && !info.FillsDisplay;
-        Next(canMove ? MakeButton("Move Now", "move") : new Panel());
+        if (canMove && info.Mode == ClientMode.Fullscreen)
+        {
+            var b = MakeButton("Move Now", "move");
+            b.IsEnabled = false;
+            // A disabled button shows no tooltip, so the tip sits on a holder around it.
+            var holder = new Border { Background = Brushes.Transparent, Child = b, HorizontalAlignment = HorizontalAlignment.Center };
+            ToolTip.SetTip(holder, MonitorCanvas.FullscreenTip);
+            ToolTip.SetShowOnDisabled(b, true);
+            Next(holder);
+            canMove = false;   // no Move Now in the right-click menu either
+        }
+        else Next(canMove ? MakeButton("Move Now", "move") : new Panel());
         Next(canReset ? MakeButton("Reset Size", "reset") : new Panel());
 
         // Right-click menu
@@ -326,7 +338,7 @@ internal sealed class CharacterRow : Border
         {
             BorderBrush = Palette.Border,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
+            CornerRadius = new CornerRadius(Draw.ControlRadius),
             ClipToBounds = true,
             Child = new StackPanel
             {
@@ -364,7 +376,7 @@ internal sealed class CharacterRow : Border
             {
                 Width = 14,
                 Height = 14,
-                CornerRadius = new CornerRadius(3),
+                CornerRadius = new CornerRadius(4),
                 BorderThickness = new Thickness(1.5),
                 BorderBrush = new SolidColorBrush(color),
                 Cursor = new Cursor(StandardCursorType.Hand),

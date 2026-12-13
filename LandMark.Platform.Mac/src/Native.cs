@@ -177,6 +177,7 @@ internal static unsafe class Native
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] public static extern void SendOrder(nint receiver, nint sel, nint place, nint relativeTo);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] public static extern void SendUIntArg(nint receiver, nint sel, nuint arg);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] public static extern void SendByteArg(nint receiver, nint sel, byte arg);
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")] public static extern void SendDoubleArg(nint receiver, nint sel, double arg);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] public static extern nint SendNint(nint receiver, nint sel);
 
     private static readonly Dictionary<string, nint> Selectors = new();
@@ -466,6 +467,21 @@ internal static unsafe class Native
             return new WindowState(Str(V(0)), rect, Bool(V(3)), Bool(V(4)), Str(V(5)), dead);
         }
         finally { CFRelease(values); }
+    }
+
+    /// <summary>
+    /// A titled window's title bar height: the close button sits centered in it, so twice the distance from the
+    /// window's top to the button's middle. Points, like the frame. Null if EVE didn't answer.
+    /// </summary>
+    public static int? MeasureTitleBar(nint win, int frameTop)
+    {
+        if (Get(win, "AXCloseButton", out var button) != AXSuccess || button == 0) return null;
+        try
+        {
+            if (GetPoint(button) is not { } p || GetSize(button) is not { } s) return null;
+            return Math.Max(0, (int)Math.Round(2 * (p.Y + s.H / 2 - frameTop)));
+        }
+        finally { CFRelease(button); }
     }
 
     private const int AXValueErrorType = 5; // kAXValueTypeAXError

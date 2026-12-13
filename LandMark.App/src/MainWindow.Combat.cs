@@ -65,6 +65,7 @@ internal sealed partial class MainWindow
                        : "Combat alerts are off.");
             RefreshCombat();
         };
+        ToolTip.SetTip(_combatOn, string.Join("\n", Words.AlertsOnTop.Select(l => "• " + l)));
         _combatStatus.Foreground = Palette.Muted;
         _combatStatus.FontSize = Palette.FontSize - 1;
         _combatStatus.TextWrapping = TextWrapping.Wrap;
@@ -100,12 +101,13 @@ internal sealed partial class MainWindow
         // per effect, the reset buttons and the color check.
         _combatMap.ColorOf = e => Color.Parse(CombatSettings.ColorOf(e));
         _combatMap.RestOpacity = 1;
+        _combatMap.CornerRadius = 6; // the colored edges follow the box's rounded corners
         _combatMap.Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand);
         _combatMap.PointerPressed += (_, args) => ShowSpotMenu(_combatMap.SpotAt(args.GetPosition(_combatMap)));
         var mapBox = new Border
         {
             Background = new SolidColorBrush(Color.Parse("#10131A")),
-            CornerRadius = new CornerRadius(3),
+            CornerRadius = new CornerRadius(6),
             Child = _combatMap,
             HorizontalAlignment = HorizontalAlignment.Center,
         };
@@ -231,7 +233,7 @@ internal sealed partial class MainWindow
             Spacing = 14,
             Children =
             {
-                new StackPanel { Spacing = 1, Children = { top, SubLine("Reads EVE's game logs. Webs, painters, damps and structures' warp scramblers aren't logged."), _combatStatus } },
+                new StackPanel { Spacing = 1, Children = { top, _combatStatus, OnTopNotes() } },
                 TopCell("Watch For", watch),
                 TopCell("Colors", colors),
                 TopCell("Spare Edges", new StackPanel
@@ -282,6 +284,17 @@ internal sealed partial class MainWindow
         p.Children.Add(new TextBlock { Text = label, Width = CombatLabelWidth, VerticalAlignment = VerticalAlignment.Center });
         foreach (var c in controls) { c.VerticalAlignment = VerticalAlignment.Center; p.Children.Add(c); }
         return p;
+    }
+
+    /// <summary>
+    /// The points under the status line ("Reading the game logs of …"), after a small gap, lined up with it: what
+    /// the logs don't show, then the always-on-top points for this system.
+    /// </summary>
+    private static Control OnTopNotes()
+    {
+        var dots = Dots(["Reads EVE's game logs. Webs, painters, damps and structures' warp scramblers aren't logged.", .. Words.AlertsOnTop]);
+        dots.Margin = new Thickness(28, 6, 0, 0);
+        return dots;
     }
 
     /// <summary>Muted lines, each after a dot, wrapping under its own text.</summary>

@@ -1,5 +1,6 @@
 #!/bin/bash
-# LandMark for macOS: builds dist/LandMark.app and dist/LandMark-<version>.dmg.
+# LandMark for macOS: builds dist/LandMark.app and dist/LandMark-<version>.dmg, then the Linux release
+# (output/linux/LandMark-<version>-linux-x64.tar.gz) from the same source.
 # The app gets a free ad-hoc signature (no Apple account). After installing a new build, remove LandMark
 # from System Settings > Privacy & Security > Accessibility and add it again: macOS treats each ad-hoc
 # build as a different app.
@@ -95,11 +96,16 @@ rm -f "$OUT/LandMark-$VERSION.app.zip"
 ditto -c -k --keepParent "$APP" "$OUT/LandMark-$VERSION.app.zip"
 OUT=$(cd "$OUT" && pwd)
 
+# Linux (KDE Plasma 6) from the same commit, packed here so the executable flags survive (a .tar.gz made on
+# Windows loses them). build-linux.sh is the same script Linux users run.
+./build-linux.sh --quiet
+
 echo
 echo "Done."
 echo
 echo "    Disk image: $OUT/LandMark-$VERSION.dmg"
 echo "    App only:   $OUT/LandMark-$VERSION.app.zip"
+echo "    Linux:      $(cd ../output/linux && pwd)/LandMark-$VERSION-linux-x64.tar.gz"
 echo
 echo "Open the disk image and drag LandMark to Applications. The first time, macOS warns that it's from an"
 echo "unidentified developer: right-click LandMark and choose Open (or use Privacy & Security > Open Anyway)."

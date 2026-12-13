@@ -159,7 +159,11 @@ public sealed class WindowsShell : IAppShell
             var builder = new ToastContentBuilder();
             if (assignCharacter != null)
             {
-                builder.AddArgument("action", "assign").AddArgument("char", assignCharacter)
+                // "New character seen" as a reminder: Windows shows reminders through Do Not Disturb (which can turn
+                // on by itself while a game or full-screen app has focus) and keeps them up until they're answered.
+                // The same as Linux's critical notification; the Mac would need Apple signing for it.
+                builder.SetToastScenario(ToastScenario.Reminder)
+                    .AddArgument("action", "assign").AddArgument("char", assignCharacter)
                     .AddText(title).AddText(text)
                     .AddButton(new ToastButton().SetContent("Assign").AddArgument("action", "assign").AddArgument("char", assignCharacter))
                     .AddButton(new ToastButton().SetContent("Dismiss").SetDismissActivation());

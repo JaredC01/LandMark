@@ -24,7 +24,12 @@ internal static class Program
         const bool demo = false;
 #endif
         var command = CommandChannel.Parse(args);
-        using var mutex = new Mutex(true, demo ? @"Local\LandMark.Demo" : @"Local\LandMark.SingleInstance", out bool firstInstance);
+        // macOS and Linux: .NET's Local\ names only reach one login session (a terminal, an SSH login and the
+        // desktop are separate sessions), so use a per-user Global\ name there to find the running copy from
+        // anywhere. Windows keeps Local\ (its sessions are per user already, and Setup checks that name).
+        string scope = OperatingSystem.IsWindows() ? @"Local\" : @"Global\";
+        string suffix = OperatingSystem.IsWindows() ? "" : "." + Environment.UserName;
+        using var mutex = new Mutex(true, scope + (demo ? "LandMark.Demo" : "LandMark.SingleInstance") + suffix, out bool firstInstance);
         if (!firstInstance && restarting)
         {
             // A restart: wait for the previous copy to finish closing.
@@ -49,7 +54,8 @@ internal static class Program
             return response?.Ok == true ? 0 : 1;
         }
 
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write(e.ExceptionObject?.ToString() ?? "Unknown error");
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            Log.Write((e.IsTerminating ? "LandMark stopped because of an unexpected error: " : "Unexpected error: ") + (e.ExceptionObject?.ToString() ?? "unknown"));
         TaskScheduler.UnobservedTaskException += (_, e) => Log.Write(e.Exception);
 
         var store = new SettingsStore();

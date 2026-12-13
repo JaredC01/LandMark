@@ -73,6 +73,8 @@ public sealed unsafe class MacPlatform : IWindowPlatform
     // before a move can't overwrite fresher knowledge.
     private readonly object _cacheLock = new();
     private readonly Dictionary<uint, WindowState> _state = new();
+    /// <summary>Title bar heights of Windowed clients, measured once by the refresh thread (EVE answers slowly).</summary>
+    private readonly Dictionary<uint, int> _titleBar = new();
     private readonly Dictionary<int, bool> _hidden = new();
     private readonly Dictionary<uint, int> _version = new();
     private readonly Dictionary<int, int> _appVersion = new();
@@ -95,6 +97,11 @@ public sealed unsafe class MacPlatform : IWindowPlatform
 
     /// <summary>Fixed Window clients can only be moved from outside, never resized, so they always fill their display.</summary>
     public bool FixedWindowFillsDisplay => true;
+
+    /// <summary>Full screen is composited here: an overlay over it costs nothing.</summary>
+    public bool CoveringEndsFullscreen => false;
+
+    public Rectangle? ExclusiveFullscreenArea() => null;
 
     /// <summary>On macOS the Dock setting is for windowed clients (fixed window ones always fill the display).</summary>
     public ClientMode? TaskbarSettingMode => null;
@@ -371,6 +378,7 @@ public sealed unsafe class MacPlatform : IWindowPlatform
             if (_apps.TryGetValue(win.Pid, out var a)) a.Windows.Remove(id);
         }
         Invalidate(id);
+        lock (_cacheLock) _titleBar.Remove(id);
         if (_apps.TryGetValue(win.Pid, out var app))
         {
             if (app.Observer != 0)
@@ -394,6 +402,7 @@ public sealed unsafe class MacPlatform : IWindowPlatform
         foreach (var win in dropped)
         {
             Invalidate(win.Id);
+            lock (_cacheLock) _titleBar.Remove(win.Id);
             CFRelease(win.Element);
         }
         InvalidateApp(app);
@@ -526,6 +535,15 @@ public sealed unsafe class MacPlatform : IWindowPlatform
                 if (ReadWindowState(el) is not { } s) continue;
                 lock (_cacheLock)
                     if (_version.GetValueOrDefault(id) == ver) _state[id] = s;
+                bool titled = s.Subrole == "AXStandardWindow" && s.Rect is not null;
+                bool known;
+                lock (_cacheLock)
+                {
+                    if (!titled) _titleBar.Remove(id); // measured again if it turns Windowed
+                    known = _titleBar.ContainsKey(id);
+                }
+                if (titled && !known && MeasureTitleBar(el, s.Rect!.Value.Y) is { } bar)
+                    lock (_cacheLock) _titleBar[id] = bar;
             }
         }
         finally
@@ -584,6 +602,16 @@ public sealed unsafe class MacPlatform : IWindowPlatform
 
     /// <summary>Mac windows have no invisible borders: the visible frame is the window rectangle.</summary>
     public Rectangle? GetVisibleRect(nint h) => GetRect(h);
+
+    public string GameLogFolder() => LandMark.Combat.GameLogReader.InDocuments(
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents"));
+
+    /// <summary>Windowed clients only; 0 until the refresh thread has measured it (within a second).</summary>
+    public int TitleBarHeight(nint h)
+    {
+        if (!_windows.TryGetValue((uint)h, out var w) || State(w)?.Subrole != "AXStandardWindow") return 0;
+        lock (_cacheLock) return _titleBar.GetValueOrDefault(w.Id);
+    }
 
     public ClientMode DetectMode(nint h)
     {
@@ -681,18 +709,86 @@ public sealed unsafe class MacPlatform : IWindowPlatform
         if (_windows.TryGetValue((uint)h, out var w)) AXUIElementPerformAction(w.Element, S("AXRaise"));
     }
 
-    /// <summary>On the Mac, Accessibility calls are quick to issue; it uses the same path as Focus.</summary>
+    // Cycle stacked clients: a worker thread, as on Windows, so the hotkey never waits on EVE (it answers
+    // Accessibility calls about once per frame, so the three focus calls held the main thread ~50 ms). Newest
+    // request wins. The bubble swap goes back to the main thread (AppKit) as soon as the calls are made.
+    private (nint App, nint Win, nint Handle)? _focusNext;
+    private readonly object _focusLock = new();
+    private readonly AutoResetEvent _focusWake = new(false);
+    private Thread? _focusThread;
+
     public void FocusSoon(nint h)
     {
-        if (!Focus(h)) Raise(h);
+        if (!TryGet(h, out var win, out var app)) return;
+        (nint App, nint Win, nint Handle)? replaced;
+        lock (_focusLock)
+        {
+            replaced = _focusNext;
+            // Retained for the worker: the window may be dropped from the cache meanwhile.
+            _focusNext = (CFRetain(app.Element), CFRetain(win.Element), h);
+        }
+        if (replaced is { } r) { CFRelease(r.App); CFRelease(r.Win); }
+        if (_focusThread == null)
+        {
+            _focusThread = new Thread(FocusLoop) { IsBackground = true, Name = "LandMark focus" };
+            _focusThread.Start();
+        }
+        _focusWake.Set();
     }
+
+    private void FocusLoop()
+    {
+        while (!_disposed)
+        {
+            _focusWake.WaitOne();
+            (nint App, nint Win, nint Handle)? next;
+            lock (_focusLock)
+            {
+                next = _focusNext;
+                _focusNext = null;
+            }
+            if (next is not { } f) continue;
+            try
+            {
+                var sw = Stopwatch.StartNew();
+                FocusElements(f.App, f.Win);
+                OnMain(() => _overlaySwap.Apply(f.Handle, SetOverlayShown));
+                if (sw.ElapsedMilliseconds > 100) Log.Write($"Cycle stacked clients: focus took {sw.ElapsedMilliseconds} ms.");
+            }
+            catch (Exception ex) { Log.Write(ex); }
+            finally
+            {
+                CFRelease(f.App);
+                CFRelease(f.Win);
+            }
+        }
+    }
+
+    /// <summary>Makes the app frontmost and the window its main one, then raises it (no input is sent).</summary>
+    private static void FocusElements(nint appElement, nint winElement)
+    {
+        SetBool(appElement, "AXFrontmost", true);
+        SetBool(winElement, "AXMain", true);
+        AXUIElementPerformAction(winElement, S("AXRaise"));
+    }
+
+    /// <summary>Alpha 0 keeps the overlay's picture drawn and ready; alpha 1 shows it at once.</summary>
+    public void SetOverlayShown(nint overlay, bool shown)
+    {
+        var win = OverlayWindow(overlay);
+        if (win == 0) return;
+        SendDoubleArg(win, Sel("setAlphaValue:"), shown ? 1.0 : 0.0);
+    }
+
+    private readonly OverlaySwap _overlaySwap = new();
+
+    public void ShowOverlayWithFocus(nint client, nint show, IReadOnlyList<nint> hide) => _overlaySwap.Set(client, show, hide);
 
     public bool Focus(nint h)
     {
         if (!TryGet(h, out var win, out var app)) return false;
-        SetBool(app.Element, "AXFrontmost", true);
-        SetBool(win.Element, "AXMain", true);
-        AXUIElementPerformAction(win.Element, S("AXRaise"));
+        FocusElements(app.Element, win.Element);
+        _overlaySwap.Apply(h, SetOverlayShown);
         // NSWorkspace may only catch up once the run loop turns, so also accept the client saying it's frontmost.
         return FrontmostPid() == app.Pid || GetBool(app.Element, "AXFrontmost") == true;
     }
@@ -799,22 +895,23 @@ public sealed unsafe class MacPlatform : IWindowPlatform
         if (win == 0) return;
         SendByteArg(win, Sel("setIgnoresMouseEvents:"), 1);
         SendByteArg(win, Sel("setHasShadow:"), 0);
-        // canJoinAllSpaces (1) | ignoresCycle (64) | fullScreenAuxiliary (256)
+        // canJoinAllSpaces (1) | ignoresCycle (64) | fullScreenAuxiliary (256): shows in every Space, full-screen ones too.
         SendUIntArg(win, Sel("setCollectionBehavior:"), 1 | 64 | 256);
+        // Above the active EVE client, which lifts its own window to level 25 (NSStatusWindowLevel; measured
+        // 2026-12-11) over the menu bar.
+        SendUIntArg(win, Sel("setLevel:"), OverlayLevel);
     }
 
-    /// <summary>
-    /// Sets the overlay's frame (Cocoa's origin is the primary display's bottom-left) and orders it just above
-    /// the client's window number, so windows over the client also cover its border.
-    /// </summary>
-    public void PlaceOverlay(nint overlay, nint client, Rectangle r)
+    private const nuint OverlayLevel = 26;
+
+    /// <summary>Sets the overlay's frame (Cocoa's origin is the primary display's bottom-left); its level keeps it on top.</summary>
+    public void PlaceOverlay(nint overlay, Rectangle r)
     {
         var win = OverlayWindow(overlay);
         if (win == 0) return;
         double primaryHeight = CGDisplayBounds(CGMainDisplayID()).S.H;
         var frame = new CGRect { O = new CGPoint(r.X, primaryHeight - r.Bottom), S = new CGSize(r.Width, r.Height) };
         SendSetFrame(win, Sel("setFrame:display:"), frame, 1);
-        SendOrder(win, Sel("orderWindow:relativeTo:"), 1 /* NSWindowAbove */, client);
     }
 
     public string Describe(nint h)

@@ -12,6 +12,12 @@ internal enum HAlign { Left, Center, Right }
 /// <summary>Text drawing helpers for the custom-drawn controls.</summary>
 internal static class Draw
 {
+    /// <summary>
+    /// Corner radius of controls, tags and selected-row highlights (5; large boxes use 6, small squares 4). The same
+    /// value is Fluent's ControlCornerRadius (App), so LandMark's own controls match Fluent's.
+    /// </summary>
+    public const double ControlRadius = 5;
+
     public static FormattedText Text(string s, double size, IBrush brush, bool bold = false) =>
         new(s, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, bold ? Palette.Bold : Palette.Typeface, size, brush);
 
@@ -157,7 +163,7 @@ internal sealed class CompactDropdown : Border
         Background = Palette.Surface;
         BorderBrush = Palette.Muted;
         BorderThickness = new Thickness(1);
-        CornerRadius = new CornerRadius(4);
+        CornerRadius = new CornerRadius(Draw.ControlRadius);
         Padding = new Thickness(7, 2, 6, 2);
         MinHeight = 24;
         _text.FontSize = Palette.FontSize - 1;
@@ -255,17 +261,21 @@ internal sealed class Segmented : Control
     public override void Render(DrawingContext ctx)
     {
         double w = Bounds.Width, h = Bounds.Height;
-        ctx.DrawRectangle(Palette.Surface, null, new Rect(0, 0, w, h));
         var segments = Segments();
         var border = Draw.Pen(Palette.Border);
-        for (int i = 0; i < _items.Length; i++)
+        // Rounded like the other controls: the fills are clipped to the outline, so the end segments keep its corners.
+        using (ctx.PushClip(new RoundedRect(new Rect(0, 0, w, h), Draw.ControlRadius)))
         {
-            var r = new Rect(segments[i].X, 0, segments[i].W, h);
-            if (i == _selected) ctx.DrawRectangle(Palette.AccentFill, null, r);
-            Draw.TextIn(ctx, _items[i], TextSize ?? Palette.FontSize - 0.5, i == _selected ? Palette.AccentText : Palette.Text, r.Deflate(new Thickness(3, 0)), HAlign.Center);
-            if (i > 0) ctx.DrawLine(border, new Point(r.X + 0.5, 0), new Point(r.X + 0.5, h));
+            ctx.DrawRectangle(Palette.Surface, null, new Rect(0, 0, w, h));
+            for (int i = 0; i < _items.Length; i++)
+            {
+                var r = new Rect(segments[i].X, 0, segments[i].W, h);
+                if (i == _selected) ctx.DrawRectangle(Palette.AccentFill, null, r);
+                Draw.TextIn(ctx, _items[i], TextSize ?? Palette.FontSize - 0.5, i == _selected ? Palette.AccentText : Palette.Text, r.Deflate(new Thickness(3, 0)), HAlign.Center);
+                if (i > 0) ctx.DrawLine(border, new Point(r.X + 0.5, 0), new Point(r.X + 0.5, h));
+            }
         }
-        ctx.DrawRectangle(null, border, new Rect(0.5, 0.5, w - 1, h - 1));
+        ctx.DrawRectangle(null, border, new Rect(0.5, 0.5, w - 1, h - 1), Draw.ControlRadius - 0.5, Draw.ControlRadius - 0.5);
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -339,21 +349,21 @@ internal sealed class NameCell : Control
         if (real)
         {
             var rr = new Rect(after + 6, y + (name.Height - tagH) / 2, Math.Min(realW, Math.Max(1, w - after - 6)), tagH);
-            ctx.DrawRectangle(null, new Pen(Palette.Muted, 1), rr.Deflate(0.5), 4, 4);
+            ctx.DrawRectangle(null, new Pen(Palette.Muted, 1), rr.Deflate(0.5), Draw.ControlRadius - 0.5, Draw.ControlRadius - 0.5);
             Draw.TextIn(ctx, RealName!, small, Palette.Muted, rr.Deflate(new Thickness(5, 0)), HAlign.Center);
             after = rr.Right;
         }
         if (Focused)
         {
             var fr = new Rect(after + 6, y + (name.Height - tagH) / 2, focusW, tagH);
-            ctx.DrawRectangle(Palette.ActiveFill, null, fr, 4, 4);
+            ctx.DrawRectangle(Palette.ActiveFill, null, fr, Draw.ControlRadius, Draw.ControlRadius);
             Draw.TextIn(ctx, FocusedText, small, Palette.ActiveText, fr.Deflate(new Thickness(5, 0)), HAlign.Center);
         }
 
         // Line 2: window status tag, then the spot.
         double y2 = y + name.Height + gap;
         var tagRect = new Rect(tx, y2, Math.Min(tag.Width + 10, Math.Max(1, w - tx)), tagH);
-        ctx.DrawRectangle(TagBack, null, tagRect, 4, 4);
+        ctx.DrawRectangle(TagBack, null, tagRect, Draw.ControlRadius, Draw.ControlRadius);
         Draw.TextIn(ctx, TagText, small, TagFore, tagRect.Deflate(new Thickness(5, 0)), HAlign.Center);
         double sx = tagRect.Right + 6;
         if (!string.IsNullOrEmpty(SpotText) && sx < w)
@@ -383,16 +393,18 @@ internal sealed class SideSwitch : Control
         var r = new Rect(0.5, 0.5, Bounds.Width - 1, Bounds.Height - 1);
         ctx.FillRectangle(Brushes.Transparent, r);
         double cw = r.Width / 3;
-        for (int i = 0; i < 3; i++)
-        {
-            var cell = new Rect(r.X + i * cw, r.Y, cw, r.Height);
-            bool on = i == (int)Side;
-            if (on) ctx.FillRectangle(ReadOnly ? Palette.NeutralTag : Palette.AccentFill, cell);
-            var fore = on ? (ReadOnly ? Palette.Text : Palette.AccentText) : Palette.Muted;
-            Draw.TextIn(ctx, Labels[i], Palette.FontSize * 0.9, fore, cell, HAlign.Center, bold: on);
-            if (i > 0) ctx.DrawLine(Draw.Pen(Palette.Border), new Point(cell.X, r.Y), new Point(cell.X, r.Bottom));
-        }
-        ctx.DrawRectangle(null, Draw.Pen(Palette.Border), r, 3, 3);
+        // L and R fills are clipped to the rounded outline so they keep its corners.
+        using (ctx.PushClip(new RoundedRect(new Rect(0, 0, Bounds.Width, Bounds.Height), Draw.ControlRadius)))
+            for (int i = 0; i < 3; i++)
+            {
+                var cell = new Rect(r.X + i * cw, r.Y, cw, r.Height);
+                bool on = i == (int)Side;
+                if (on) ctx.FillRectangle(ReadOnly ? Palette.NeutralTag : Palette.AccentFill, cell);
+                var fore = on ? (ReadOnly ? Palette.Text : Palette.AccentText) : Palette.Muted;
+                Draw.TextIn(ctx, Labels[i], Palette.FontSize * 0.9, fore, cell, HAlign.Center, bold: on);
+                if (i > 0) ctx.DrawLine(Draw.Pen(Palette.Border), new Point(cell.X, r.Y), new Point(cell.X, r.Bottom));
+            }
+        ctx.DrawRectangle(null, Draw.Pen(Palette.Border), r, Draw.ControlRadius - 0.5, Draw.ControlRadius - 0.5);
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)

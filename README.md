@@ -1,7 +1,7 @@
 <p align="center"><img src="assets/LandMark.png" width="128" alt="LandMark icon"></p>
 
 <h1 align="center">LandMark</h1>
-<p align="center"><b>Bookmark your clients. Land at zero every launch.</b><br>A multi-monitor window manager for EVE Online multiboxers, on Windows and macOS.</p>
+<p align="center"><b>Bookmark your clients. Land at zero every launch.</b><br>A multi-monitor window manager for EVE Online multiboxers, on Windows, macOS and Linux.</p>
 
 <p align="center"><img src="docs/images/main-window.png" width="820" alt="LandMark's main window with a PvP Layout: three monitors, a stack of two characters, and the character list"></p>
 
@@ -31,12 +31,24 @@ LandMark is built first for multiboxers who spread their clients across **two or
 
 <sub>Screenshots use made-up characters and layouts.</sub>
 
-## Windows and macOS
+## Windows, macOS and Linux
 
-LandMark looks and works the same on both, except for the taskbar:
+LandMark looks and works the same on all three, except for the taskbar:
 
 - **Windows:** each monitor has a **Show taskbar / Hide taskbar** button, and each character a **Taskbar** setting (Default, Show or Hide), so a client can sit above the taskbar or cover it.
 - **macOS:** there's no Taskbar column and no monitor button, because macOS always keeps windows above the Dock. A **Menu bar and Dock** note under the character list explains it; turn on Dock auto-hide to give windowed clients the full height. EVE's Fixed Window clients always fill their whole display.
+- **Linux:** the same as Windows, but called the **panel**: **Show panel / Hide panel** on each monitor and a **Panel** setting for each character.
+
+## EVE's Fullscreen mode
+
+LandMark moves and sizes clients in EVE's **Windowed** and **Fixed Window** modes. **Clients in Fullscreen mode are left where EVE puts them**, on every system, and the character list marks them "not moved".
+
+- **Which display:** EVE opens a Fullscreen client on the display picked in EVE's own display settings, so choose it there.
+- **Windows:** EVE's Fullscreen is exclusive: the client minimizes every time you click out of it, and combat alerts can't show on its display while it's in front.
+- **Linux:** the client also minimizes when you click out of it, but combat alerts still show over it.
+- **macOS:** the client gets its own full-screen Space, and combat alerts still show over it.
+
+For several clients across several displays, use **Fixed Window**: it fills a display, or the part you give it, without these limits.
 
 ## Is it allowed?
 
@@ -46,20 +58,51 @@ LandMark only does what you could do by hand with your mouse. It moves, shows an
 
 Get the latest release from the [Releases](https://github.com/JaredC01/LandMark/releases) page.
 
-**Windows 11** (64-bit): run `LandMark-<version>-setup.exe`. It installs for your account only, with no administrator prompt. The installer isn't code-signed, so Windows may say "Windows protected your PC": choose **More info**, then **Run anyway**.
+### Windows
 
-**macOS 14 or later** (Apple silicon). LandMark works the same on a Mac, except for the taskbar setting (see [Windows and macOS](#windows-and-macos)). Open `LandMark-<version>.dmg` and drag LandMark to Applications. The app isn't notarized by Apple, so the first time:
+**Needs:** Windows 11 (64-bit). Client audio also needs [VB-Cable](https://vb-audio.com/Cable/), a free virtual audio cable (Settings links to it).
+
+Run `LandMark-<version>-setup.exe`. It installs for your account only, with no administrator prompt. The installer isn't code-signed, so Windows may say "Windows protected your PC": choose **More info**, then **Run anyway**.
+
+Why VB-Cable: Windows lets LandMark capture each EVE client's sound, but not stop the client playing it on your speakers at the same time, so you'd hear everything twice. LandMark sends EVE's output to VB-Cable, a device nobody listens to, and plays its own mix on your real speakers. Turning client audio off puts EVE back on your normal output.
+
+### macOS
+
+**Needs:** macOS 14 or later on Apple silicon (M1 or newer). Client audio needs macOS 14.2 or later, and no extra software.
+
+Open `LandMark-<version>.dmg` and drag LandMark to Applications. The app isn't notarized by Apple, so the first time:
 
 1. Open LandMark. macOS says it can't verify the app; click **Done** (or **OK**).
 2. Open **System Settings › Privacy & Security**, scroll to **Security**, and click **Open Anyway** next to the LandMark message. Enter your password if asked, then click **Open**.
 3. LandMark asks for **Accessibility** permission, which macOS requires before one app can move another's windows. Turn LandMark on in **System Settings › Privacy & Security › Accessibility**.
+4. The first time you turn on client audio, macOS asks for **System Audio Recording** permission.
 
-After installing a newer version on a Mac, allow Accessibility again (remove LandMark from that list and add it back): macOS treats each unsigned build as a new app.
+After installing a newer version, allow Accessibility again (remove LandMark from that list and add it back): macOS treats each unsigned build as a new app.
 
-**Client audio needs:**
+### Linux
 
-- **Windows:** [VB-Cable](https://vb-audio.com/Cable/), a free virtual audio cable (Settings links to it). Windows lets LandMark capture each EVE client's sound, but not stop the client playing it on your speakers at the same time, so you'd hear everything twice. LandMark sends EVE's output to VB-Cable, a device nobody listens to, and plays its own mix on your real speakers. Turning client audio off puts EVE back on your normal output.
-- **macOS 14.2 or later:** no extra software. macOS can capture an app's sound and silence the original by itself; it asks once for **System Audio Recording** permission.
+**Needs:**
+
+- **KDE Plasma 6** in a **Wayland** session (Plasma 6's default). Other desktops, such as GNOME, and X11 sessions aren't supported.
+- A **64-bit (x86-64)** distribution. Any distribution with Plasma 6 should work; LandMark is tested on CachyOS.
+- **EVE through Steam with Proton.**
+- Client audio needs no extra software.
+
+**Easy install:** paste this into a terminal. It downloads the newest release and runs its installer:
+
+```
+curl -fsSL https://raw.githubusercontent.com/JaredC01/LandMark/main/installer/linux/get.sh | bash
+```
+
+**Manual install:** download `LandMark-<version>-linux-x64.tar.gz` from the [Releases](https://github.com/JaredC01/LandMark/releases) page, then:
+
+```
+tar xzf LandMark-<version>-linux-x64.tar.gz
+cd LandMark-<version>-linux-x64
+./install.sh
+```
+
+Either way, LandMark installs for your account only, with no sudo. The installer asks whether to add a desktop shortcut, start LandMark when you log in, and start it now, then adds LandMark to your application menu. To update, do the same again; your layouts and settings are kept. To remove LandMark, run `~/.local/share/LandMark/install.sh --uninstall`.
 
 ## Quick start
 
@@ -113,12 +156,39 @@ cd LandMark
 
 When it's done, the files are in **`output/macos`** inside the `LandMark` folder.
 
+`build.sh` also builds the Linux package (see below), so a release's files all come from the same source.
+
+### Linux
+
+You need:
+
+- Git and `python3`, from your distribution's packages (most distributions already have `python3`)
+- The latest .NET 10 SDK, from Microsoft's install script. It needs no sudo and installs to `~/.dotnet`, where `build-linux.sh` finds it. Distribution packages of .NET can lag behind the security updates LandMark's build requires.
+
+Then, in a terminal:
+
+```bash
+curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 10.0
+git clone https://github.com/JaredC01/LandMark.git
+cd LandMark
+./LandMark.App/build-linux.sh
+```
+
+`build-linux.sh` publishes LandMark as one file (it runs without .NET installed) and packs it with `install.sh` and the menu icons into `LandMark-<version>-linux-x64.tar.gz`, the same package as a release.
+
+When it's done, the package is in **`output/linux`** inside the `LandMark` folder. To install your build:
+
+```bash
+tar xzf output/linux/LandMark-*-linux-x64.tar.gz -C /tmp
+/tmp/LandMark-*-linux-x64/install.sh
+```
+
 ### How the code is organized
 
-Windows and macOS share one C# / [Avalonia](https://avaloniaui.net/) app, with a small layer for each operating system:
+Windows, macOS and Linux share one C# / [Avalonia](https://avaloniaui.net/) app, with a small layer for each operating system:
 
-- `LandMark.App` and `LandMark.Core`: the app, its windows and its rules, shared by both systems
-- `LandMark.Platform.Windows` and `LandMark.Platform.Mac`: the parts that talk to each operating system
+- `LandMark.App` and `LandMark.Core`: the app, its windows and its rules, shared by all three systems
+- `LandMark.Platform.Windows`, `LandMark.Platform.Mac` and `LandMark.Platform.Linux`: the parts that talk to each operating system
 
 ## License
 

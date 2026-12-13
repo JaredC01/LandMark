@@ -209,7 +209,10 @@ public sealed class AudioService : IDisposable
     private string? _outputDevice;
 
     private bool OldOutputStillThere() =>
-        _output != null && _outputDevice != null && _audio.OutputDevices().Any(d => d.Id == _outputDevice);
+        _output != null && CurrentDevice() is { } dev && _audio.OutputDevices().Any(d => d.Id == dev);
+
+    /// <summary>The device the open output plays on now (it may have followed the default by itself on Linux).</summary>
+    private string? CurrentDevice() => (_output as IAudioOutput)?.DeviceId ?? _outputDevice;
 
     private string OutputName(string? id) =>
         (id == null ? null : _audio.OutputDevices().FirstOrDefault(d => d.Id == id)?.Name) ?? "the previous output";
@@ -276,7 +279,17 @@ public sealed class AudioService : IDisposable
     {
         if (!_active) return;
         var target = PlayTarget();
-        Log.Write($"Audio outputs changed; client audio now plays on {(target == null ? $"the default output ({_audio.DefaultOutputName()})" : ChosenOutputName)}.");
+        var where = target == null ? $"the default output ({_audio.DefaultOutputName()})" : ChosenOutputName;
+        // Already playing on the right device and still working: keep it. Reopening anyway gave a short dropout
+        // on every change (another device plugged in, the default changed while a device was chosen).
+        if (_output is IAudioOutput { Alive: true } current && _outputId == target
+            && (target ?? _audio.DefaultOutputId()) is { } want && current.DeviceId == want)
+        {
+            Log.Write($"Audio outputs changed; client audio stays on {where}.");
+            NoteTrouble(true);
+            return;
+        }
+        Log.Write($"Audio outputs changed; client audio now plays on {where}.");
         OpenOutput();
     }
 
@@ -443,7 +456,7 @@ public sealed class AudioService : IDisposable
         bool changed = false;
         foreach (var pid in pids.Where(p => !_captures.ContainsKey(p)).ToList())
         {
-            if (!_audio.Route(pid)) Log.Write($"Windows refused to route client pid {pid}; it plays directly.");
+            if (!_audio.Route(pid)) Log.Write($"Couldn't route client pid {pid}; it plays directly.");
             _mixer.Add(pid);
             try
             {
@@ -474,7 +487,7 @@ public sealed class AudioService : IDisposable
         foreach (var pid in _captures.Keys)
             if (_audio.RoutedElsewhere(pid) is { } name) { elsewhere = name; break; }
         var warning = elsewhere == null ? null
-            : $"EVE's output was changed to {elsewhere} in Windows settings, so it isn't going through LandMark.";
+            : $"EVE's output was changed to {elsewhere} in {_audio.SoundSettingsName}, so it isn't going through LandMark.";
         if (warning == _warning) return false;
         _warning = warning;
         return true;

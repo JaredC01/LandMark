@@ -21,12 +21,15 @@ internal sealed class App : Application
     private SettingsStore _store = null!;
     private Engine _engine = null!;
     private IClassicDesktopStyleApplicationLifetime _desktop = null!;
+    private System.Runtime.InteropServices.PosixSignalRegistration? _sigterm;
     private TrayIcon? _tray;
     private WindowIcon? _trayIcon, _pausedIcon;
     private MainWindow? _window;
     private string _menuSignature = "";
     private bool _closedHintShown;
     private bool _exiting;
+    /// <summary>Why LandMark is closing, for the one log line written when it does.</summary>
+    private string? _exitReason;
     private readonly CancellationTokenSource _channelCts = new();
 
     public IWindowPlatform Windows { get; private set; } = null!;
@@ -62,6 +65,11 @@ internal sealed class App : Application
             Source = new Uri("avares://Avalonia.Controls.ColorPicker/Themes/Fluent/Fluent.xaml"),
         });
 
+        // One corner radius for Fluent's own controls (buttons, text boxes, dropdowns, checkboxes and the color
+        // picker's swatch, which all use ControlCornerRadius): 5, like LandMark's own controls and tags. Fluent's
+        // 3 draws as a 1–2 px nick at 100% scaling, so its controls looked square on Windows and the Mac.
+        Resources["ControlCornerRadius"] = new CornerRadius(5);
+
         // Menus LandMark draws (Windows tray menu, layout list ⋮, character right-click) at the systems' standard
         // menu size: 22 px rows in the UI font (9 pt on Windows, 13 pt on a Mac), like the WinForms app
         // and native macOS menus. Fluent's default is 30 px rows in 14 px. The Mac menu bar menu is
@@ -85,7 +93,14 @@ internal sealed class App : Application
     }
 
     public bool SystemPrefersDark =>
+#if !WINDOWS
+        // Linux: Avalonia doesn't reliably know the desktop's preference (light at startup, and still light later
+        // with KDE set to dark), so ask the desktop directly.
+        PlatformFactory.IsLinux && LandMark.Platform.Linux.DesktopAppearance.PrefersDark() is { } dark ? dark :
+#endif
         PlatformSettings?.GetColorValues().ThemeVariant == PlatformThemeVariant.Dark;
+
+
 
     /// <summary>Whether the given appearance setting results in dark mode right now.</summary>
     public bool ResolveDark(AppearanceMode mode) =>
@@ -98,6 +113,17 @@ internal sealed class App : Application
         _desktop = desktop;
         desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         desktop.Exit += (_, _) => Cleanup();
+        // Shutdown or sign-out asks the app to close (Windows' end-session message); any other close sets its reason first.
+        desktop.ShutdownRequested += (_, _) => _exitReason ??= "the system is shutting down or signing out";
+        // macOS and Linux: logging out, systemd / launchd or `kill` sends SIGTERM. Exit the normal way (hotkeys
+        // released, notifications cleared, audio routing undone, Linux's KWin script unloaded), instead of the
+        // runtime ending the process mid-run. Windows has no SIGTERM; it closes LandMark through its own messages.
+        if (!OperatingSystem.IsWindows())
+            _sigterm = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, ctx =>
+            {
+                ctx.Cancel = true;
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => ExitApp("asked to stop (SIGTERM: logout, shutdown or kill)"));
+            });
 
         Log.Write($"LandMark {AppInfo.FullVersion} started on {System.Runtime.InteropServices.RuntimeInformation.OSDescription}");
         LoadIcons();
@@ -150,6 +176,11 @@ internal sealed class App : Application
             _store.Save();
         }
         Shell.SetStartAtLogin(_store.Settings.StartWithWindows);
+        // Hotkey text saved by an older version (the Mac's ⌃⇧ symbols, "Right" without "Arrow"): today's words.
+        bool hotkeysRenamed = false;
+        foreach (var h in new[] { _store.Settings.ReapplyHotkey, _store.Settings.CycleHotkey })
+            if (h != null && Hotkeys.Modernize(h.Display) is var text && text != h.Display) { h.Display = text; hotkeysRenamed = true; }
+        if (hotkeysRenamed) _store.Save();
         if (_store.Settings.ReapplyHotkey is { } hk && !Shell.SetHotkey(HotkeyAction.Reapply, hk))
             OnStatus($"Your Reapply Layout hotkey ({hk.Display}) couldn't be registered because another app is using it.", true);
         if (_store.Settings.CycleHotkey is { } ck && !Shell.SetHotkey(HotkeyAction.CycleStack, ck))
@@ -243,9 +274,9 @@ internal sealed class App : Application
         menu.Items.Add(about);
         menu.Items.Add(new NativeMenuItemSeparator());
         menu.Items.Add(settings);
-        // Quit LandMark ⌘Q, as in every Mac app (the same as Quit LandMark in the menu bar menu).
+        // Quit LandMark ⌘Q, as in every Mac app's own menu (the menu bar icon's menu says just "Quit", as on Windows and Linux).
         var quit = new NativeMenuItem("Quit LandMark") { Gesture = new Avalonia.Input.KeyGesture(Avalonia.Input.Key.Q, Avalonia.Input.KeyModifiers.Meta) };
-        quit.Click += (_, _) => ExitApp();
+        quit.Click += (_, _) => ExitApp("Quit LandMark in the app menu");
         menu.Items.Add(new NativeMenuItemSeparator());
         menu.Items.Add(quit);
     }
@@ -295,7 +326,7 @@ internal sealed class App : Application
         }
 
         // Sections, with lines between them (same on Windows and macOS):
-        // Open · Reapply · Show All / Hide All (+ who's skipped) · Close All Clients… · Load layout / Pause · Exit
+        // Open · Reapply · Show All / Hide All (+ who's skipped) · Close All Clients… · Load layout / Pause · Quit
         menu.Items.Clear();
         menu.Items.Add(Item("Open LandMark", ShowMainWindow));
         menu.Items.Add(new NativeMenuItemSeparator());
@@ -326,7 +357,7 @@ internal sealed class App : Application
         pause.IsChecked = _store.Settings.Paused;
         menu.Items.Add(pause);
         menu.Items.Add(new NativeMenuItemSeparator());
-        menu.Items.Add(Item(Mac ? "Quit LandMark" : "Exit", ExitApp));
+        menu.Items.Add(Item("Quit", () => ExitApp($"Quit in the {(Mac ? "menu bar" : "tray")} menu")));
     }
 
     /// <summary>
@@ -498,7 +529,7 @@ internal sealed class App : Application
             case "exit":
                 // Answer first, then close, so the caller (Setup) gets its reply.
                 message = "LandMark is closing.";
-                _engine.Delay(300, ExitApp);
+                _engine.Delay(300, () => ExitApp("--exit command (Setup, the install script or the command line)"));
                 break;
             default:
                 ok = false;
@@ -629,15 +660,16 @@ internal sealed class App : Application
             Log.Write(ex);
             _window?.SetNote(Mac
                 ? "LandMark couldn't restart itself. Quit it from the menu bar and open it again."
-                : "LandMark couldn't restart itself. Exit it from the tray and start it again.");
+                : "LandMark couldn't restart itself. Quit it from the tray and start it again.");
             return;
         }
-        ExitApp();
+        ExitApp("restarting");
     }
 
-    private void ExitApp()
+    private void ExitApp(string reason)
     {
         if (_exiting) return;
+        _exitReason ??= reason;
         _desktop.Shutdown();
     }
 
@@ -645,6 +677,7 @@ internal sealed class App : Application
     {
         if (_exiting) return;
         _exiting = true;
+        Log.Write($"LandMark closing: {_exitReason ?? "reason unknown"}.");
         try
         {
             _channelCts.Cancel();

@@ -210,16 +210,26 @@ public sealed class WindowsClientAudio : IClientAudioPlatform
             player.Dispose();
             throw;
         }
+        var output = new Output(player, device.ID);
         // Playback that dies on its own (device invalidated, taken by another app) counts as an output change,
         // so LandMark reopens it. A normal Dispose stops it with no exception.
         player.PlaybackStopped += (_, e) =>
         {
             if (e.Exception == null) return;
+            output.Alive = false;
             Log.Write($"Client audio playback stopped: {e.Exception.Message}");
             _outputsChanged?.Invoke();
         };
         Log.Write($"Client audio plays on {device.FriendlyName}.");
-        return player;
+        return output;
+    }
+
+    /// <summary>A WASAPI player on one device (it never follows the default by itself).</summary>
+    private sealed class Output(WasapiOut player, string deviceId) : IAudioOutput
+    {
+        public string? DeviceId => deviceId;
+        public bool Alive { get; set; } = true;
+        public void Dispose() => player.Dispose();
     }
 
     private sealed class FillProvider(Action<float[], int> fill) : ISampleProvider

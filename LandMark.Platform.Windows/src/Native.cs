@@ -42,6 +42,11 @@ public static class Native
 
     public const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
     public const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
+    public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    public const uint MONITOR_DEFAULTTONEAREST = 2;
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     public const uint EVENT_OBJECT_DESTROY = 0x8001;
     public const uint EVENT_OBJECT_SHOW = 0x8002;
     public const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
@@ -277,6 +282,17 @@ public static class Native
     public static Rectangle GetRect(IntPtr hWnd)
     {
         return GetWindowRect(hWnd, out var r) ? r.ToRectangle() : Rectangle.Empty;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ClientToScreen(IntPtr hWnd, ref PLACEMENTPOINT point);
+
+    /// <summary>Top of the window's client area (below its title bar), in screen pixels.</summary>
+    public static int? ClientTop(IntPtr hWnd)
+    {
+        var p = new PLACEMENTPOINT();
+        return ClientToScreen(hWnd, ref p) ? p.Y : null;
     }
 
     /// <summary>The visible window frame, excluding Windows 11's invisible resize borders.</summary>

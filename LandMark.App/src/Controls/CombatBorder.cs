@@ -46,6 +46,11 @@ internal sealed class CombatBorder : Control
     public bool MapLabels { get; set; }
     /// <summary>Map mode: the size of those names.</summary>
     public double MapLabelSize { get; set; } = Palette.FontSize - 2;
+    /// <summary>
+    /// Height of the client's title bar in device-independent units (0 without one). The border still frames the
+    /// whole window; tags and names start below the title bar so they never cover the client's title.
+    /// </summary>
+    public double TitleBar { get; set; }
     /// <summary>Corner radius of the client's window in device-independent units (macOS rounds window corners; 0 elsewhere).</summary>
     public double CornerRadius { get; set; }
     /// <summary>Map mode: where each effect's name is drawn.</summary>
@@ -236,7 +241,7 @@ internal sealed class CombatBorder : Control
         }
         if (line.Count > 0) lines.Add(line);
 
-        double y = t + 8;
+        double y = TagTop(t);
         foreach (var l in lines)
         {
             double total = l.Sum(GroupWidth) + groupGap * (l.Count - 1);
@@ -262,6 +267,9 @@ internal sealed class CombatBorder : Control
         }
     }
 
+    /// <summary>Where the row of tags or names starts: just inside the border, or just below the title bar.</summary>
+    private double TagTop(double t) => Math.Max(t, TitleBar) + 8;
+
     private void DrawNames(DrawingContext ctx, double s, double t)
     {
         if (Tags.Count > 0)
@@ -273,7 +281,7 @@ internal sealed class CombatBorder : Control
         double size = 13, padX = 8, padY = 4, gap = 6, radius = 4;
         var items = Names.Select(e => (e, ft: Draw.Text(CombatEffects.Tag(e), size, TagText, bold: true))).ToList();
         double total = items.Sum(i => i.ft.Width + 2 * padX) + gap * (items.Count - 1);
-        double x = (Bounds.Width - total) / 2, y = t + 8;
+        double x = (Bounds.Width - total) / 2, y = TagTop(t);
         foreach (var (e, ft) in items)
         {
             var r = new Rect(x, y, ft.Width + 2 * padX, ft.Height + 2 * padY);

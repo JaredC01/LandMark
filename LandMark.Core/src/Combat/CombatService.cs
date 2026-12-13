@@ -12,7 +12,7 @@ public sealed class CombatService : IDisposable
     private readonly Engine _engine;
     private readonly IWindowPlatform _windows;
     private readonly IUiTimer _timer;
-    private readonly GameLogReader _reader = new();
+    private readonly GameLogReader _reader;
     private readonly CombatTracker _tracker = new();
     private Dictionary<nint, HashSet<CombatEffect>> _active = new();
     private readonly Dictionary<string, JumpNote> _jumps = new(StringComparer.OrdinalIgnoreCase);
@@ -26,6 +26,7 @@ public sealed class CombatService : IDisposable
         _store = store;
         _engine = engine;
         _windows = windows;
+        _reader = new GameLogReader(windows.GameLogFolder());
         _timer = scheduler.CreateTimer(250, Tick);
     }
 

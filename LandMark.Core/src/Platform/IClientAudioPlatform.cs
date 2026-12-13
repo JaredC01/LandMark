@@ -15,6 +15,19 @@ public enum AudioSetup
 public sealed record AudioDevice(string Id, string Name);
 
 /// <summary>
+/// What <see cref="IClientAudioPlatform.Play"/> returns when the platform can say where it plays and whether it
+/// still works. After an output change LandMark keeps an output that is alive and already on the right device,
+/// instead of closing and reopening it (which gave a short dropout on every change, even when nothing moved).
+/// </summary>
+public interface IAudioOutput : IDisposable
+{
+    /// <summary>The device it plays on now (an ID as in <see cref="IClientAudioPlatform.OutputDevices"/>), or null if unknown.</summary>
+    string? DeviceId { get; }
+    /// <summary>False once playback has died (device removed or invalidated, stream error).</summary>
+    bool Alive { get; }
+}
+
+/// <summary>
 /// Playback can't open because of how the system is set up (Windows' default output is VB-Cable itself), not
 /// because a device is busy or still connecting. Turning client audio on reports it instead of waiting.
 /// </summary>
@@ -52,6 +65,9 @@ public interface IClientAudioPlatform : IDisposable
     /// changed it to (Windows Volume mixer). Always null on macOS.
     /// </summary>
     string? RoutedElsewhere(uint pid);
+
+    /// <summary>Where someone would have changed EVE's output, for the warning: "Windows settings" / "your sound settings".</summary>
+    string SoundSettingsName => "Windows settings";
 
     /// <summary>Starts capturing one client. <paramref name="samples"/> gets interleaved stereo floats and their count.</summary>
     IDisposable Capture(uint pid, Action<float[], int> samples);

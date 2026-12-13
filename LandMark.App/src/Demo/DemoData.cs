@@ -39,8 +39,8 @@ internal static class DemoData
             StartWithWindows = false,
             NotifyNewCharacters = false,
             CharacterSort = CharacterSort.ByMonitor,
-            CycleHotkey = new HotkeySetting { Display = PlatformFactory.IsMac ? "⌃⇧F11" : "Ctrl + Shift + F11", Key = 0x7A, Modifiers = 6 },
-            ReapplyHotkey = new HotkeySetting { Display = PlatformFactory.IsMac ? "⌃⌥⇧F12" : "Ctrl + Alt + Shift + F12", Key = 0x7B, Modifiers = 7 },
+            CycleHotkey = new HotkeySetting { Display = PlatformFactory.IsMac ? "Control + Shift + F11" : "Ctrl + Shift + F11", Key = 0x7A, Modifiers = 6 },
+            ReapplyHotkey = new HotkeySetting { Display = PlatformFactory.IsMac ? "Control + Option + Shift + F12" : "Ctrl + Alt + Shift + F12", Key = 0x7B, Modifiers = 7 },
             Monitors =
             [
                 new KnownMonitor { Id = Left, Model = "Monitor", X = -2560, Y = 0, Width = 2560, Height = 1440 },

@@ -3,7 +3,7 @@ using LandMark.Platform;
 
 namespace LandMark;
 
-public enum PlaceResult { Placed, InPlace, Deferred, Skipped }
+public enum PlaceResult { Placed, InPlace, Deferred, Skipped, Fullscreen }
 
 /// <summary>A windowed client's invisible borders (raw window rect minus visible frame), measured while visible.</summary>
 public readonly record struct FrameInsets(int Left, int Top, int Right, int Bottom);
@@ -511,6 +511,7 @@ public sealed partial class Engine : IDisposable
         var r = _os.GetRect(c.Handle);
         if (r == c.GuardRect || c.GuardFixes >= 3) return;
         c.GuardFixes++;
+        Log.Write($"Restore guard: moving {c.Character ?? "a client"} back from {r} to {c.GuardRect} (fix {c.GuardFixes}).");
         c.IgnoreMovesUntil = DateTime.UtcNow.AddSeconds(1);
         if (SetPos(c.Handle, c.GuardRect))
             _os.NotifyMoveFinished(c.Handle);
@@ -665,6 +666,31 @@ public sealed partial class Engine : IDisposable
     public ClientMode DetectMode(nint h) => _os.Exists(h) ? _os.DetectMode(h) : ClientMode.Unknown;
 
     /// <summary>
+    /// Whether a running client is in Windowed mode, so its title bar already shows "EVE - character" on every
+    /// system (Windows, macOS, KDE).
+    /// </summary>
+    public bool IsWindowed(nint handle) =>
+        _clients.TryGetValue(handle, out var c) && ResolveMode(c) == ClientMode.Windowed;
+
+    /// <summary>Whether this character's client is running in EVE's Fullscreen mode (LandMark doesn't move it).</summary>
+    public bool IsFullscreenCharacter(string name) => ClientFor(name) is { } c && ResolveMode(c) == ClientMode.Fullscreen;
+
+    /// <summary>Whether a running client is in EVE's Fullscreen mode (EVE minimizes it whenever it loses focus).</summary>
+    public bool IsFullscreen(nint handle) =>
+        _clients.TryGetValue(handle, out var c) && ResolveMode(c) == ClientMode.Fullscreen;
+
+    /// <summary>
+    /// Where a client last was while not minimized; for one that's been minimized since LandMark started, where the
+    /// OS will restore it. Empty if neither is known.
+    /// </summary>
+    public Rectangle LastShownRect(nint handle)
+    {
+        if (!_clients.TryGetValue(handle, out var c)) return Rectangle.Empty;
+        if (!c.LastNormalRect.IsEmpty) return c.LastNormalRect;
+        return _os.GetRestoreRect(handle, out _) ?? Rectangle.Empty;
+    }
+
+    /// <summary>
     /// macOS: whether a character's client always fills its display (Fixed Window can't be resized from
     /// outside there), so halves, corners and exact sizes don't apply. Uses the running client's mode, else
     /// the character's last seen mode. Always false on Windows.
@@ -791,17 +817,9 @@ public sealed partial class Engine : IDisposable
             if (mon == null) return null;
         }
 
-        if (mode == ClientMode.Fullscreen)
-        {
-            if (current.Size != mon.Bounds.Size)
-            {
-                Status?.Invoke(
-                    $"{c.Character} is in Fullscreen at {current.Width}×{current.Height}, which doesn't match monitor {mon.Number} " +
-                    $"({mon.Bounds.Width}×{mon.Bounds.Height}), so it was left in place.", true);
-                return null;
-            }
-            return mon.Bounds;
-        }
+        // EVE's Fullscreen mode opens on the display picked in EVE's own settings. Moving it makes EVE leave
+        // fullscreen (Windows) or is undone by EVE, so LandMark never moves it.
+        if (mode == ClientMode.Fullscreen) return null;
         if (FillsDisplay(mode)) return mon.Bounds;
         if (spot.Exact is { } ex && !displaced)
             return new Rectangle(mon.Bounds.X + ex.X, mon.Bounds.Y + ex.Y, ex.Width, ex.Height);
@@ -834,6 +852,7 @@ public sealed partial class Engine : IDisposable
 
         var mode = DetectMode(c.Handle);
         SetMode(c, mode);
+        if (mode == ClientMode.Fullscreen) { c.PendingPlacement = false; return PlaceResult.Fullscreen; }
         if (mode == ClientMode.Windowed) UpdateInsets(c);
 
         var target = TargetFor(c, spot, mode, _os.GetRect(c.Handle), out bool displaced);
@@ -859,6 +878,7 @@ public sealed partial class Engine : IDisposable
         if (!_os.IsMinimized(c.Handle)) return PlaceClient(c, spot);
 
         var mode = ResolveMode(c);
+        if (mode == ClientMode.Fullscreen) return PlaceResult.Fullscreen;
         if (mode is not (ClientMode.Windowed or ClientMode.FixedWindow)) return PlaceResult.Deferred;
 
         if (_os.GetRestoreRect(c.Handle, out bool restoresMaximized) is not { } normal) return PlaceResult.Deferred;
@@ -990,6 +1010,7 @@ public sealed partial class Engine : IDisposable
     public int ApplyLayout()
     {
         int moved = 0, inPlace = 0, restored = 0, movedMinimized = 0, deferred = 0;
+        var fullscreen = new List<string>();
         foreach (var c in _clients.Values.ToList())
         {
             if (c.Character == null || SpotFor(c.Character) is not { } spot) continue;
@@ -1009,6 +1030,7 @@ public sealed partial class Engine : IDisposable
                     case PlaceResult.Placed: movedMinimized++; break;
                     case PlaceResult.InPlace: inPlace++; break;
                     case PlaceResult.Deferred: c.PendingPlacement = true; deferred++; break;
+                    case PlaceResult.Fullscreen: fullscreen.Add(S.DisplayName(c.Character)); break;
                 }
                 continue;
             }
@@ -1018,6 +1040,7 @@ public sealed partial class Engine : IDisposable
                 case PlaceResult.Placed: moved++; break;
                 case PlaceResult.InPlace: inPlace++; break;
                 case PlaceResult.Deferred: c.PendingPlacement = true; deferred++; break;
+                case PlaceResult.Fullscreen: fullscreen.Add(S.DisplayName(c.Character)); break;
             }
         }
 
@@ -1045,6 +1068,7 @@ public sealed partial class Engine : IDisposable
         if (deferred > 0)
             msg += $" {deferred} minimized client{Plural(deferred)} will move when you restore {(deferred == 1 ? "it" : "them")}.";
         if (raised > 0) msg += $" {raised} included client{Plural(raised)} brought to the front.";
+        if (fullscreen.Count > 0) msg += " " + FullscreenNote(fullscreen);
         Status?.Invoke(msg, false);
         return total;
     }
@@ -1092,6 +1116,20 @@ public sealed partial class Engine : IDisposable
         return ApplyLayout();
     }
 
+    /// <summary>"Scout is in Fullscreen, so it stays…" / "Scout and Hauler are in Fullscreen, so they stay…"</summary>
+    public static string FullscreenNote(IReadOnlyList<string> names)
+    {
+        var list = names.Count switch
+        {
+            1 => names[0],
+            2 => $"{names[0]} and {names[1]}",
+            _ => string.Join(", ", names.Take(names.Count - 1)) + $" and {names[^1]}",
+        };
+        return names.Count == 1
+            ? $"{list} is in Fullscreen, so it stays on the display picked in EVE's settings."
+            : $"{list} are in Fullscreen, so they stay on the display picked in EVE's settings.";
+    }
+
     public string MoveNow(string name)
     {
         var c = ClientFor(name);
@@ -1099,6 +1137,8 @@ public sealed partial class Engine : IDisposable
         var spot = SpotFor(name);
         if (spot == null) return $"Give {name} a spot first by dragging it onto a monitor.";
         var r = PlaceClient(c, spot);
+        if (r == PlaceResult.Fullscreen || (r == PlaceResult.Deferred && ResolveMode(c) == ClientMode.Fullscreen))
+            return FullscreenNote(new[] { S.DisplayName(name) });
         if (r == PlaceResult.Placed) return $"{name} moved to its spot.";
         if (r == PlaceResult.InPlace) return $"{name} is already in its spot.";
         if (r == PlaceResult.Deferred)
@@ -1146,6 +1186,7 @@ public sealed partial class Engine : IDisposable
         {
             if (c.Character == null || _os.IsMinimized(c.Handle)) continue;
             var mode = DetectMode(c.Handle);
+            if (mode == ClientMode.Fullscreen) continue;   // where EVE put it, not a spot; keep the saved one
             var vis = VisibleRect(c.Handle, mode);
             var mon = MonitorContaining(Monitors, vis);
             if (mon == null) continue;
@@ -1394,15 +1435,17 @@ public sealed partial class Engine : IDisposable
         target.Intersect(desktop);
         if (target.Width <= 0 || target.Height <= 0) return ClientVisibility.Behind;
 
-        // Windows owned by any EVE process never count (extra windows of a client, other clients).
+        // Windows owned by any EVE process never count (extra windows of a client, other clients), nor
+        // LandMark's own (combat borders and cycle bubbles sit over clients on every system).
         // The platform already leaves out always-on-top windows (overlays, often invisible, like
         // display-utility snap zones, that no normal window can be raised above), click-through and
         // nearly see-through windows, and windows on other desktops or Spaces.
         var evePids = new HashSet<uint>(_clients.Values.Select(x => x.Pid));
+        uint self = (uint)Environment.ProcessId;
         var covers = new List<(nint Hwnd, Rectangle Rect)>();
         foreach (var w in _os.WindowsAbove(c.Handle))
         {
-            if (_clients.ContainsKey(w.Handle) || evePids.Contains(w.ProcessId)) continue;
+            if (_clients.ContainsKey(w.Handle) || evePids.Contains(w.ProcessId) || w.ProcessId == self) continue;
             var r = w.Rect;
             r.Intersect(target);
             if (r.Width > 0 && r.Height > 0) covers.Add((w.Handle, r));

@@ -41,6 +41,7 @@ internal sealed class MonitorCanvas : Control
     private bool _hoverFullOnly;
 
     /// <summary>Tooltip for fixed window characters on a Mac (map blocks and the Spot column).</summary>
+    public const string FullscreenTip = "LandMark doesn't move clients in EVE's Fullscreen mode. EVE opens them on the display picked in its own display settings. To place this client with LandMark, switch it to Fixed Window or Windowed.";
     public const string FullOnlyTip = "Fixed window clients always fill their display: macOS doesn't let LandMark resize them. To use halves or corners, switch EVE to Windowed.";
     private bool _actual;
 
@@ -410,7 +411,7 @@ internal sealed class MonitorCanvas : Control
                 const string label = "Fills the display";
                 var size = Draw.Measure(label, Small);
                 var box = new Rect(z.Center.X - size.Width / 2 - 8, z.Center.Y - size.Height / 2 - 3, size.Width + 16, size.Height + 6);
-                ctx.DrawRectangle(Palette.WindowBack, Draw.Pen(Palette.AccentBorder), box, 4, 4);
+                ctx.DrawRectangle(Palette.WindowBack, Draw.Pen(Palette.AccentBorder), box, Draw.ControlRadius, Draw.ControlRadius);
                 Draw.TextIn(ctx, label, Small, Palette.AccentText, box, HAlign.Center);
             }
             return;
@@ -445,8 +446,8 @@ internal sealed class MonitorCanvas : Control
         bool pillOn = false, pillClickable = true;
         if (t.Ghost) pillText = "Forget";
         else if (Mac) { }
-        else if (!t.HasTaskbar) { pillText = "No taskbar"; pillClickable = false; }
-        else { pillOn = _engine.MonitorTaskbarDefault(t.Id); pillText = pillOn ? "Show taskbar" : "Hide taskbar"; }
+        else if (!t.HasTaskbar) { pillText = $"No {Words.Taskbar}"; pillClickable = false; }
+        else { pillOn = _engine.MonitorTaskbarDefault(t.Id); pillText = $"{(pillOn ? "Show" : "Hide")} {Words.Taskbar}"; }
 
         double labelRight = t.Header.Right - 5;
         t.Pill = default;
@@ -458,7 +459,7 @@ internal sealed class MonitorCanvas : Control
             if (pillClickable)
             {
                 t.Pill = pill;
-                ctx.DrawRectangle(pillOn ? Palette.AccentFill : null, Draw.Pen(pillOn ? Palette.AccentBorder : Palette.Border), pill.Deflate(0.5), 4, 4);
+                ctx.DrawRectangle(pillOn ? Palette.AccentFill : null, Draw.Pen(pillOn ? Palette.AccentBorder : Palette.Border), pill.Deflate(0.5), Draw.ControlRadius - 0.5, Draw.ControlRadius - 0.5);
             }
             Draw.TextIn(ctx, pillText, Small, pillOn ? Palette.AccentText : pillClickable ? Palette.Text : Palette.Muted, pill, HAlign.Center, ellipsis: false);
             labelRight = pill.X - 6;
@@ -577,7 +578,9 @@ internal sealed class MonitorCanvas : Control
                 rows.Add((row, n));
                 y += lineH;
             }
-            if (fullOnly && y + lineH <= r.Bottom)
+            if (names.Count == 1 && _engine.IsFullscreenCharacter(names[0]) && y + lineH <= r.Bottom)
+                Draw.TextIn(ctx, "Fullscreen · not moved", Small, Palette.Muted, new Rect(r.X + 5, y + 2, Math.Max(1, r.Width - 8), lineH));
+            else if (fullOnly && y + lineH <= r.Bottom)
                 Draw.TextIn(ctx, "Fixed window · whole display", Small, Palette.Muted, new Rect(r.X + 5, y + 2, Math.Max(1, r.Width - 8), lineH));
         }
         return rows;
@@ -717,7 +720,8 @@ internal sealed class MonitorCanvas : Control
             if (!Equals(ToolTip.GetTip(this), tipText)) ToolTip.SetTip(this, tipText);
             return;
         }
-        var tip = block != null && block.Names.All(_engine.AlwaysFull) ? FullOnlyTip : null;
+        var tip = block != null && block.Names.All(_engine.IsFullscreenCharacter) ? FullscreenTip
+            : block != null && block.Names.All(_engine.AlwaysFull) ? FullOnlyTip : null;
         if (!Equals(ToolTip.GetTip(this), tip)) ToolTip.SetTip(this, tip);
     }
 

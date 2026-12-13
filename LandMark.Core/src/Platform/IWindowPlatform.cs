@@ -1,7 +1,8 @@
 namespace LandMark.Platform;
 
 /// <summary>Window events the engine reacts to. Raised on the UI thread.</summary>
-public enum WindowEvent { Shown, Destroyed, Moved, TitleChanged, MinimizeStart, MinimizeEnd }
+/// <remarks><see cref="WindowEvent.Foreground"/>: another window came to the front (raised where <see cref="IWindowPlatform.CoveringEndsFullscreen"/> is true).</remarks>
+public enum WindowEvent { Shown, Destroyed, Moved, TitleChanged, MinimizeStart, MinimizeEnd, Foreground }
 
 public enum MoveOutcome { Moved, Failed, AccessDenied }
 
@@ -23,6 +24,16 @@ public interface IWindowPlatform : IDisposable
 
     /// <summary>Starts delivering <see cref="WindowChanged"/>.</summary>
     void StartEvents();
+
+    /// <summary>
+    /// True where covering an app that runs in exclusive fullscreen makes it give up fullscreen (Windows: EVE then
+    /// minimizes, tested 2026-12-11), even with a click-through overlay. Overlays then stay off its display.
+    /// macOS and KDE composite full screen, so nothing is lost there.
+    /// </summary>
+    bool CoveringEndsFullscreen { get; }
+
+    /// <summary>The bounds of the display where the app in front runs in exclusive fullscreen, or null.</summary>
+    Rectangle? ExclusiveFullscreenArea();
 
     /// <summary>
     /// True where Fixed Window clients can't be resized from outside (macOS): they always fill their
@@ -57,6 +68,19 @@ public interface IWindowPlatform : IDisposable
 
     /// <summary>The visible frame without invisible borders, or null where the OS can't say.</summary>
     Rectangle? GetVisibleRect(nint window);
+
+    /// <summary>
+    /// Height of the window's title bar at the top of its visible frame, in the same units as <see cref="GetRect"/>;
+    /// 0 when it has none (Fixed Window, Fullscreen). Read from the window itself, so scaling and system versions
+    /// are already in it.
+    /// </summary>
+    int TitleBarHeight(nint window);
+
+    /// <summary>
+    /// Where EVE writes its game logs (Documents/EVE/logs/Gamelogs as EVE sees it): Windows follows a Documents
+    /// folder moved to OneDrive, macOS uses ~/Documents, Linux the Documents folder inside EVE's Proton prefix.
+    /// </summary>
+    string GameLogFolder();
 
     /// <summary>Windowed, Fixed Window, or Fullscreen; Unknown when it can't be told (for example, minimized and borderless).</summary>
     ClientMode DetectMode(nint window);
@@ -116,14 +140,32 @@ public interface IWindowPlatform : IDisposable
     bool? IsEveProcess(uint pid) => null;
 
     /// <summary>
-    /// Makes one of LandMark's own windows a combat-alert overlay: clicks pass through it, it never takes
+    /// Makes one of LandMark's own windows a combat-alert overlay: always on top (over every app's windows, the
+    /// active EVE client included; only exclusive fullscreen covers it), clicks pass through it, it never takes
     /// focus, and it's left out of the taskbar / Dock and window switching. <paramref name="overlay"/> is the
     /// UI toolkit's native handle (Windows: HWND; macOS: NSWindow or its NSView).
     /// </summary>
     void PrepareOverlay(nint overlay);
 
-    /// <summary>Puts an overlay over <paramref name="rect"/> (screen coordinates), stacked just above <paramref name="client"/>.</summary>
-    void PlaceOverlay(nint overlay, nint client, Rectangle rect);
+    /// <summary>
+    /// Moves an overlay over <paramref name="rect"/> (screen coordinates). Overlays are always on top, so it keeps
+    /// its place in the window order.
+    /// </summary>
+    void PlaceOverlay(nint overlay, Rectangle rect);
+
+    /// <summary>
+    /// Shows or hides an overlay at once without closing it: its picture stays drawn, so showing it again is
+    /// instant (the pre-drawn Cycle stacked clients bubbles).
+    /// </summary>
+    void SetOverlayShown(nint overlay, bool shown);
+
+    /// <summary>
+    /// Cycle stacked clients: shows <paramref name="show"/> and hides <paramref name="hide"/> in the same step as
+    /// the next <see cref="FocusSoon"/> or <see cref="Focus"/> of <paramref name="client"/>, so the "Name · Active"
+    /// bubble and the client appear together. A newer call replaces one that hasn't run yet. The bubbles are
+    /// always on top, so this only changes which one is visible. Platforms keep it in an <see cref="OverlaySwap"/>.
+    /// </summary>
+    void ShowOverlayWithFocus(nint client, nint show, IReadOnlyList<nint> hide);
 }
 
 /// <summary>Timers that fire on the UI thread.</summary>

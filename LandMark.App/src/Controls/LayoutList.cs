@@ -87,7 +87,7 @@ internal sealed class LayoutList : Border
             Background = Palette.AccentFill,
             BorderBrush = Palette.AccentBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
+            CornerRadius = new CornerRadius(Draw.ControlRadius),
             Padding = new Thickness(9, 3),
             Cursor = Draw.Hand,
             VerticalAlignment = VerticalAlignment.Center,
@@ -128,7 +128,7 @@ internal sealed class LayoutList : Border
 
         // ⚙ Settings: a row like a layout's, between the list and the footer.
         _settingsItem.Height = RowHeight;
-        _settingsItem.CornerRadius = new CornerRadius(4);
+        _settingsItem.CornerRadius = new CornerRadius(Draw.ControlRadius);
         _settingsItem.Padding = new Thickness(12, 0, 2, 0);
         _settingsItem.Margin = new Thickness(0, 6, 0, 6);
         _settingsItem.Cursor = Draw.Hand;
@@ -235,7 +235,7 @@ internal sealed class LayoutList : Border
             var tag = new Border
             {
                 Background = Palette.ActiveFill,
-                CornerRadius = new CornerRadius(3),
+                CornerRadius = new CornerRadius(Draw.ControlRadius),
                 Padding = new Thickness(6, 1),
                 Margin = new Thickness(6, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
@@ -252,7 +252,7 @@ internal sealed class LayoutList : Border
             Width = 24,
             Height = 24,
             Margin = new Thickness(4, 0, 0, 0),
-            CornerRadius = new CornerRadius(4),
+            CornerRadius = new CornerRadius(Draw.ControlRadius),
             Background = Brushes.Transparent,
             Cursor = Draw.Hand,
             VerticalAlignment = VerticalAlignment.Center,
@@ -288,7 +288,7 @@ internal sealed class LayoutList : Border
         var row = new Border
         {
             Height = RowHeight,
-            CornerRadius = new CornerRadius(4),
+            CornerRadius = new CornerRadius(Draw.ControlRadius),
             Padding = new Thickness(12, 0, 2, 0),
             Background = idle,
             Child = new Panel { Children = { bar, grid } },

@@ -24,6 +24,18 @@ public sealed class WindowsPlatform : IWindowPlatform
     /// <summary>Windows can resize Fixed Window clients, so zones and the taskbar setting apply.</summary>
     public bool FixedWindowFillsDisplay => false;
 
+    public bool CoveringEndsFullscreen => true;
+
+    public Rectangle? ExclusiveFullscreenArea()
+    {
+        if (!Native.IsD3DExclusiveFullscreen()) return null;
+        var fg = Native.GetForegroundWindow();
+        if (fg == IntPtr.Zero) return null;
+        var info = new Native.MONITORINFOEX { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<Native.MONITORINFOEX>() };
+        var mon = Native.MonitorFromWindow(fg, Native.MONITOR_DEFAULTTONEAREST);
+        return mon != IntPtr.Zero && Native.GetMonitorInfo(mon, ref info) ? info.rcMonitor.ToRectangle() : null;
+    }
+
     /// <summary>On Windows the taskbar setting is for Fixed Window clients; windowed ones always keep clear of it.</summary>
     public ClientMode? TaskbarSettingMode => ClientMode.FixedWindow;
 
@@ -31,6 +43,7 @@ public sealed class WindowsPlatform : IWindowPlatform
     {
         if (_hooks.Count > 0) return;
         uint flags = Native.WINEVENT_OUTOFCONTEXT | Native.WINEVENT_SKIPOWNPROCESS;
+        _hooks.Add(Native.SetWinEventHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _winEventProc, 0, 0, flags));
         _hooks.Add(Native.SetWinEventHook(Native.EVENT_SYSTEM_MINIMIZESTART, Native.EVENT_SYSTEM_MINIMIZEEND, IntPtr.Zero, _winEventProc, 0, 0, flags));
         _hooks.Add(Native.SetWinEventHook(Native.EVENT_OBJECT_DESTROY, Native.EVENT_OBJECT_SHOW, IntPtr.Zero, _winEventProc, 0, 0, flags));
         _hooks.Add(Native.SetWinEventHook(Native.EVENT_OBJECT_LOCATIONCHANGE, Native.EVENT_OBJECT_NAMECHANGE, IntPtr.Zero, _winEventProc, 0, 0, flags));
@@ -47,6 +60,7 @@ public sealed class WindowsPlatform : IWindowPlatform
             Native.EVENT_OBJECT_DESTROY => WindowEvent.Destroyed,
             Native.EVENT_SYSTEM_MINIMIZESTART => WindowEvent.MinimizeStart,
             Native.EVENT_SYSTEM_MINIMIZEEND => WindowEvent.MinimizeEnd,
+            Native.EVENT_SYSTEM_FOREGROUND => WindowEvent.Foreground,
             _ => null,
         };
         if (e is { } we) WindowChanged?.Invoke(hwnd, we);
@@ -84,6 +98,17 @@ public sealed class WindowsPlatform : IWindowPlatform
 
     /// <summary>The visible frame, excluding Windows 11's invisible resize borders.</summary>
     public Rectangle? GetVisibleRect(nint h) => Native.GetFrameBounds(h);
+
+    /// <summary>From the visible frame's top to the client area's top, in physical pixels (per-monitor DPI aware).</summary>
+    public string GameLogFolder() =>
+        LandMark.Combat.GameLogReader.InDocuments(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+
+    public int TitleBarHeight(nint h)
+    {
+        if ((Native.GetStyle(h) & Native.WS_CAPTION) != Native.WS_CAPTION) return 0;
+        if (Native.GetFrameBounds(h) is not { } frame || Native.ClientTop(h) is not { } top) return 0;
+        return Math.Max(0, top - frame.Y);
+    }
 
     public ClientMode DetectMode(nint h)
     {
@@ -174,21 +199,23 @@ public sealed class WindowsPlatform : IWindowPlatform
         ex &= ~Native.WS_EX_APPWINDOW;
         Native.SetExStyle(overlay, ex);
         Native.SetLayeredWindowAttributes(overlay, 0, 255, Native.LWA_ALPHA);
+        // Always on top: over every app's windows (only exclusive fullscreen covers it).
+        Native.SetWindowPos(overlay, Native.HWND_TOPMOST, 0, 0, 0, 0,
+            Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
     }
 
-    /// <summary>
-    /// Moves the overlay over the rectangle and slots it in directly above the client (below whatever is
-    /// above the client), so other windows that cover the client also cover its border.
-    /// </summary>
-    public void PlaceOverlay(nint overlay, nint client, Rectangle r)
-    {
-        const uint flags = Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER;
-        var above = Native.GetWindow(client, Native.GW_HWNDPREV);
-        if (above == overlay)
-            Native.SetWindowPos(overlay, IntPtr.Zero, r.X, r.Y, r.Width, r.Height, flags | Native.SWP_NOZORDER);
-        else
-            Native.SetWindowPos(overlay, above == IntPtr.Zero ? Native.HWND_TOP : above, r.X, r.Y, r.Width, r.Height, flags);
-    }
+    /// <summary>Moves the overlay; it's topmost (<see cref="PrepareOverlay"/>), so its place in the window order stays.</summary>
+    public void PlaceOverlay(nint overlay, Rectangle r) =>
+        Native.SetWindowPos(overlay, IntPtr.Zero, r.X, r.Y, r.Width, r.Height,
+            Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_NOZORDER);
+
+    /// <summary>Layered alpha: at 0 the overlay's picture stays drawn and ready. Safe from any thread.</summary>
+    public void SetOverlayShown(nint overlay, bool shown) =>
+        Native.SetLayeredWindowAttributes(overlay, 0, shown ? (byte)255 : (byte)0, Native.LWA_ALPHA);
+
+    private readonly OverlaySwap _overlaySwap = new();
+
+    public void ShowOverlayWithFocus(nint client, nint show, IReadOnlyList<nint> hide) => _overlaySwap.Set(client, show, hide);
 
     public void Raise(nint h)
     {
@@ -204,14 +231,20 @@ public sealed class WindowsPlatform : IWindowPlatform
     public bool Focus(nint h)
     {
         var fg = Native.GetForegroundWindow();
-        if (fg == h) return true;
+        if (fg == h)
+        {
+            _overlaySwap.Apply(h, SetOverlayShown);
+            return true;
+        }
         uint fgThread = fg == IntPtr.Zero ? 0 : Native.GetWindowThreadProcessId(fg, out _);
         uint me = Native.GetCurrentThreadId();
         bool attached = fgThread != 0 && fgThread != me && Native.AttachThreadInput(me, fgThread, true);
         try
         {
             Native.BringWindowToTop(h);
-            return Native.SetForegroundWindow(h) && Native.GetForegroundWindow() == h;
+            bool ok = Native.SetForegroundWindow(h) && Native.GetForegroundWindow() == h;
+            _overlaySwap.Apply(h, SetOverlayShown);
+            return ok;
         }
         finally
         {
@@ -250,6 +283,7 @@ public sealed class WindowsPlatform : IWindowPlatform
                 bool ok = Native.SetForegroundWindow(h);
                 if (!ok) ok = Focus(h);
                 if (!ok) Raise(h);
+                _overlaySwap.Apply(h, SetOverlayShown);
                 if (!ok || sw.ElapsedMilliseconds > 30)
                     Log.Write($"Cycle stacked clients: focus took {sw.ElapsedMilliseconds} ms{(ok ? "" : " (refused; raised instead)")}.");
             }

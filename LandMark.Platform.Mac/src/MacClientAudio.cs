@@ -285,10 +285,20 @@ public sealed unsafe class MacClientAudio : IClientAudioPlatform
 
     // ───────────────────────────── Playback: an AudioQueue on the chosen output ─────────────────────────────
 
-    public IDisposable Play(string? deviceId, Action<float[], int> fill) => new Player(deviceId, fill);
-
-    private sealed class Player : IDisposable
+    public IDisposable Play(string? deviceId, Action<float[], int> fill)
     {
+        var player = new Player(deviceId, fill) { DeviceId = string.IsNullOrEmpty(deviceId) ? DefaultOutputId() : deviceId };
+        var name = string.IsNullOrEmpty(deviceId) ? "the default output" : OutputDevices().FirstOrDefault(d => d.Id == deviceId)?.Name ?? deviceId;
+        Log.Write($"Client audio plays on {name}.");
+        return player;
+    }
+
+    private sealed class Player : IAudioOutput
+    {
+        /// <summary>The device asked for (the default's UID at the time, for the default), so LandMark reopens only when that changes.</summary>
+        public string? DeviceId { get; init; }
+        public bool Alive => !_stopping;
+
         // Three 10 ms buffers: low delay, and the queue converts to the device's own rate and channels.
         private const int Frames = 480;
         private const int Buffers = 3;
@@ -337,7 +347,6 @@ public sealed unsafe class MacClientAudio : IClientAudioPlatform
                 FillBuffer(buf);
             }
             Check(AudioQueueStart(_queue, 0), "start playback");
-            Log.Write($"Client audio plays on {(string.IsNullOrEmpty(deviceUid) ? "the default output" : deviceUid)}.");
         }
 
         [UnmanagedCallersOnly]

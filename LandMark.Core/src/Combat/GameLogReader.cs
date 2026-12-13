@@ -22,7 +22,7 @@ public sealed class GameLogReader
     private DateTime _nextScan;
     private bool _firstScan = true;
 
-    public GameLogReader(string? folder = null) => Folder = folder ?? DefaultFolder();
+    public GameLogReader(string folder) => Folder = FolderOverride ?? folder;
 
     public string Folder { get; }
 
@@ -37,15 +37,8 @@ public sealed class GameLogReader
     /// <summary>Used instead of the real game log folder (the developer demo mode points it at an empty folder).</summary>
     public static string? FolderOverride { get; set; }
 
-    /// <summary>Windows: Documents\EVE\logs\Gamelogs (follows a Documents folder moved to OneDrive). macOS: ~/Documents/EVE/logs/Gamelogs.</summary>
-    public static string DefaultFolder()
-    {
-        if (FolderOverride != null) return FolderOverride;
-        var docs = OperatingSystem.IsWindows()
-            ? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents");
-        return Path.Combine(docs, "EVE", "logs", "Gamelogs");
-    }
+    /// <summary>EVE's game log folder inside a Documents folder: Documents/EVE/logs/Gamelogs.</summary>
+    public static string InDocuments(string documents) => Path.Combine(documents, "EVE", "logs", "Gamelogs");
 
     /// <summary>Forgets everything (turning alerts off and on starts again from the ends of the files).</summary>
     public void Reset()

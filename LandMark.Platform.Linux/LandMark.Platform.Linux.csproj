@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- LandMark's Linux layer (KDE Plasma 6, Wayland): window control through a KWin script that talks to
+       LandMark over D-Bus (IWindowPlatform), plus OS services (IAppShell). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>LandMark.Platform.Linux</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <!-- PipeWire (client audio) is reached through its C library with function pointers. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The same version Avalonia.FreeDesktop uses, so only one copy ships. -->
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.94.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="src\kwin-bridge.js" LogicalName="kwin-bridge.js" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LandMark.Core\LandMark.Core.csproj" />
+  </ItemGroup>
+
+</Project>

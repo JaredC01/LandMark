@@ -100,8 +100,6 @@ public sealed class AppSettings
     public HotkeySetting? ReapplyHotkey { get; set; }
     /// <summary>Cycle stacked clients: brings the next client in a stack to the front. Off until set.</summary>
     public HotkeySetting? CycleHotkey { get; set; }
-    /// <summary>After Cycle stacked clients, briefly show who's in front ("Scout · Active") over that client.</summary>
-    public bool CycleShowsActive { get; set; } = true;
     /// <summary>Order of the character list.</summary>
     public CharacterSort CharacterSort { get; set; } = CharacterSort.Alphabetical;
     public bool StartWithWindows { get; set; } = true;

@@ -41,28 +41,50 @@ internal static class Hotkeys
         Key.OemPeriod => ".",
         Key.OemMinus => "-",
         Key.OemPlus => "=",
+        Key.Left => "Left Arrow",
+        Key.Right => "Right Arrow",
+        Key.Up => "Up Arrow",
+        Key.Down => "Down Arrow",
         Key.PageDown => "Page Down",
         Key.PageUp => "Page Up",
         _ => key.ToString(),
     };
 
+    /// <summary>
+    /// Words joined by " + " on every system (user, 2026-12-12: the Mac's ⌃⇧ symbols looked odd beside a key
+    /// name), with each system's own modifier names: "Control + Option + Shift + F12" on a Mac (macOS order:
+    /// Control, Option, Shift, Command), "Ctrl + Alt + Shift + F12" on Windows and Linux.
+    /// </summary>
     private static string Describe(Key key, KeyModifiers mods)
     {
-        if (PlatformFactory.IsMac)
-        {
-            // macOS order: Control, Option, Shift, Command.
-            var s = "";
-            if (mods.HasFlag(KeyModifiers.Control)) s += "⌃";
-            if (mods.HasFlag(KeyModifiers.Alt)) s += "⌥";
-            if (mods.HasFlag(KeyModifiers.Shift)) s += "⇧";
-            if (mods.HasFlag(KeyModifiers.Meta)) s += "⌘";
-            return s + KeyName(key);
-        }
+        bool mac = PlatformFactory.IsMac;
         var parts = new List<string>();
-        if (mods.HasFlag(KeyModifiers.Control)) parts.Add("Ctrl");
-        if (mods.HasFlag(KeyModifiers.Alt)) parts.Add("Alt");
+        if (mods.HasFlag(KeyModifiers.Control)) parts.Add(mac ? "Control" : "Ctrl");
+        if (mods.HasFlag(KeyModifiers.Alt)) parts.Add(mac ? "Option" : "Alt");
         if (mods.HasFlag(KeyModifiers.Shift)) parts.Add("Shift");
+        if (mac && mods.HasFlag(KeyModifiers.Meta)) parts.Add("Command");
         parts.Add(KeyName(key));
+        return string.Join(" + ", parts);
+    }
+
+    /// <summary>
+    /// Rewrites a hotkey's text saved by an older version in today's style: the Mac's symbols (⌃⌥⇧⌘ glued to
+    /// the key) become words, and a bare arrow name gets "Arrow". Returns the same text if nothing changed.
+    /// </summary>
+    public static string Modernize(string display)
+    {
+        var parts = new List<string>();
+        int i = 0;
+        for (; i < display.Length; i++)
+        {
+            var word = display[i] switch { '⌃' => "Control", '⌥' => "Option", '⇧' => "Shift", '⌘' => "Command", _ => null };
+            if (word == null) break;
+            parts.Add(word);
+        }
+        if (i > 0) parts.Add(display[i..]);
+        else parts.AddRange(display.Split(" + "));
+        var last = parts[^1];
+        if (last is "Left" or "Right" or "Up" or "Down") parts[^1] = last + " Arrow";
         return string.Join(" + ", parts);
     }
 
