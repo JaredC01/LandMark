@@ -20,7 +20,7 @@ LandMark is built first for multiboxers who spread their clients across **two or
 - **Show All / Hide All** – Bring every client to the front or tuck them all away, with per-layout choices for who's included.
 - **Client audio** (optional) – Hear each client on its own side, set automatically by the monitor it's on or by hand per character (left, center or right). Shift a character's pitch so you can tell by ear which client is taking fire or warping, mute one, or make background clients quieter.
 - **Combat alerts** (optional) – A colored border lights up around a client when that character is under attack: damage, warp scrams, warp disruption, ECM jams, and energy neutralizers and nosferatu (neuts / nos) each have their own color and edge, so you know which client needs you without switching to it. Each effect has its own times for the client you're in and for the others.
-- **Macro Deck 3 and the command line** – Apply layouts, show or hide clients, cycle stacks and more from a [Macro Deck 3](https://github.com/Macro-Deck-App/Macro-Deck) button deck or a script. The [LandMark Macro Deck plugin](https://github.com/JaredC01/LandMark-Macro-Deck-Plugin) is a separate download.
+- **Macro Deck 3 and the command line** – Apply layouts, show or hide clients, cycle stacks and more from a [Macro Deck 3](https://github.com/Macro-Deck-App/Macro-Deck) button deck, or from your own shortcuts and scripts with the [command line](#command-line). The [LandMark Macro Deck plugin](https://github.com/JaredC01/LandMark-Macro-Deck-Plugin) is a separate download.
 
 ## Screenshots
 
@@ -114,6 +114,27 @@ Either way, LandMark installs for your account only, with no sudo. The installer
 LandMark recognizes each client by the character name EVE puts in its window title ("EVE - Name") once a character logs in; no EVE setting is needed.
 
 Not sure what something does? Hover over it for a moment and a tooltip explains it.
+
+## Command line
+
+Use these for your own shortcuts, scripts or button decks, with or without Macro Deck 3. If LandMark is running, the command goes to it. If not, LandMark starts in the tray (the menu bar on a Mac, the panel on Linux) and then runs it. A command that fails, such as a misspelled layout name, shows a notification.
+
+| Option | What it does |
+|---|---|
+| `--apply-layout "Mining Fleet"` | Switches to that layout and applies it. Names aren't case-sensitive. |
+| `--reapply` | Reapplies the active layout. |
+| `--pause` / `--resume` / `--toggle-pause` | Pauses or resumes auto-placement. |
+| `--show-all` / `--hide-all` / `--toggle-clients` | Show All or Hide All (included characters only). Toggle hides when every client is in front; otherwise it shows. |
+| `--cycle-stack` | Cycle Stacked Clients, like the hotkey. |
+| `--hide-stack` | Hides the stack of the client you're in (or that client alone if it isn't stacked); with no client focused, the stack or client under the mouse pointer. Included characters only. Show All or Reapply brings them back. |
+
+To run one, put the option after LandMark's command:
+
+- **Windows:** `"%LOCALAPPDATA%\Programs\LandMark\LandMark.exe" <option>`
+- **macOS:** `/Applications/LandMark.app/Contents/MacOS/LandMark <option>`
+- **Linux:** `landmark <option>`, or `~/.local/share/LandMark/LandMark <option>` if `landmark` isn't found
+
+For example, on Windows: `"%LOCALAPPDATA%\Programs\LandMark\LandMark.exe" --apply-layout "Mining Fleet"`
 
 ## Build from source
 

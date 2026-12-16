@@ -198,7 +198,24 @@ internal sealed class DemoPlatform : IWindowPlatform
     public IReadOnlyList<CoveringWindow> WindowsAbove(nint window) => [];
     public string Describe(nint window) => Title(window);
     public uint ForegroundProcessId() => _focusedPid;
-    public Point? CursorPosition() => null;
+    public Point? CursorPosition() => _cursor;
+    private Point? _cursor;
+
+    /// <summary>Puts the pretend mouse pointer at "x,y" (pipe command demo-pointer), or removes it ("none"); "none-focus" also clears focus.</summary>
+    public string SetPointer(string text)
+    {
+        if (text.StartsWith("none", StringComparison.OrdinalIgnoreCase))
+        {
+            _cursor = null;
+            if (text.EndsWith("focus", StringComparison.OrdinalIgnoreCase)) _focusedPid = 0;
+            return "Pointer removed.";
+        }
+        var p = text.Split(',');
+        if (p.Length != 2 || !int.TryParse(p[0], out var x) || !int.TryParse(p[1], out var y)) return "Use \"x,y\".";
+        _cursor = new Point(x, y);
+        _focusedPid = 0;
+        return $"Pointer at {x},{y}; no client focused.";
+    }
     public bool? IsEveProcess(uint pid) => _clients.Values.Any(c => c.Pid == pid);
     public void PrepareOverlay(nint overlay) { }
     public void PlaceOverlay(nint overlay, Rectangle rect) { }

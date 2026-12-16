@@ -7,7 +7,7 @@ namespace LandMark;
 /// <summary>A request sent to the running LandMark.</summary>
 public sealed class CommandRequest
 {
-    /// <summary>apply-layout, reapply, cycle-stack, pause, resume, toggle-pause, status, minimize-all, restore-all, close-clients, …</summary>
+    /// <summary>apply-layout, reapply, cycle-stack, hide-stack, pause, resume, toggle-pause, status, minimize-all, restore-all, close-clients, …</summary>
     public string Command { get; set; } = "";
     public string? Layout { get; set; }
     /// <summary>Character names, for close-clients (Macro Deck only; not on the command line).</summary>
@@ -35,6 +35,8 @@ public sealed class CommandResponse
     public List<string> Characters { get; set; } = new();
     /// <summary>Characters whose clients are running and logged in right now.</summary>
     public List<string> RunningCharacters { get; set; } = new();
+    /// <summary>What Hide Current Stack would hide right now: stack, client or none (empty before LandMark 0.5.0).</summary>
+    public string StackTarget { get; set; } = "";
 }
 
 /// <summary>
@@ -120,6 +122,16 @@ public static class CommandChannel
                 using var writer = new StreamWriter(stream, Utf8, 1024, leaveOpen: true) { AutoFlush = true };
                 await writer.WriteLineAsync(JsonSerializer.Serialize(response, Json).AsMemory(), cts.Token);
             }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                // The 10 s limit: the caller sent nothing, or LandMark was too busy to answer in time. One line, no stack.
+                Log.Write("A command request timed out after 10 s.");
+            }
+            catch (IOException ex)
+            {
+                // The caller hung up before reading the answer (it gives up after its own timeout).
+                Log.Write($"A command caller disconnected before the answer: {ex.Message}");
+            }
             catch (Exception ex)
             {
                 Log.Write(ex);
@@ -155,8 +167,8 @@ public static class CommandChannel
     /// <summary>
     /// Reads a command from the command line, or returns null if there isn't one. Accepts
     /// --apply-layout "Name" (also --apply-layout=Name, --layout, --profile), --reapply,
-    /// --pause, --resume, --toggle-pause, --hide-all, --show-all, --toggle-clients, --cycle-stack
-    /// and --exit (used by Setup to close LandMark). --minimize-all and --restore-all are the older names for
+    /// --pause, --resume, --toggle-pause, --hide-all, --show-all, --toggle-clients, --cycle-stack,
+    /// --hide-stack and --exit (used by Setup to close LandMark). --minimize-all and --restore-all are the older names for
     /// --hide-all and --show-all and keep working.
     /// </summary>
     public static CommandRequest? Parse(string[] args)
@@ -200,6 +212,8 @@ public static class CommandChannel
                     return new CommandRequest { Command = "toggle-clients" };
                 case "--cycle-stack":
                     return new CommandRequest { Command = "cycle-stack" };
+                case "--hide-stack":
+                    return new CommandRequest { Command = "hide-stack" };
             }
         }
         return null;

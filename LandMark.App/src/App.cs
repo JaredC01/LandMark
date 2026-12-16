@@ -480,6 +480,9 @@ internal sealed class App : Application
             case "demo-focus" when LandMark.Demo.DemoMode.Active:
                 message = Windows is LandMark.Demo.DemoPlatform dp && dp.FocusCharacter(request.Layout ?? "") ? $"Focused {request.Layout}." : "No such demo character.";
                 break;
+            case "demo-pointer" when LandMark.Demo.DemoMode.Active:
+                message = Windows is LandMark.Demo.DemoPlatform dpp ? dpp.SetPointer(request.Layout ?? "none") : "Not in demo mode.";
+                break;
             case "demo-overlay" when LandMark.Demo.DemoMode.Active:
                 message = LandMark.Demo.DemoCombat.Overlay(request.Layout ?? System.IO.Path.Combine(SettingsStore.Folder, "overlay.png"), _store.Settings.CombatAlerts, Overlays.LastPlans);
                 break;
@@ -507,6 +510,9 @@ internal sealed class App : Application
                 break;
             case "cycle-stack":
                 message = _engine.CycleStack();
+                break;
+            case "hide-stack":
+                message = _engine.HideStack();
                 break;
             case "close-clients":
                 // Macro Deck only (the plugin asks for a second press first); not on the command line.
@@ -561,6 +567,7 @@ internal sealed class App : Application
             Characters = _store.Settings.Characters.ToList(),
             RunningCharacters = _engine.Clients.Where(c => c.Character != null).Select(c => c.Character!)
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            StackTarget = _engine.HideStackTarget(),
         };
     }
 
