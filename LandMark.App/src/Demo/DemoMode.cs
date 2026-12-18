@@ -21,15 +21,14 @@ internal static class DemoMode
     {
         if (!args.Any(a => a.Equals("--demo", StringComparison.OrdinalIgnoreCase))) return false;
         Active = true;
-        var folder = Path.Combine(Path.GetTempPath(), "LandMark-Demo");
+        var folder = Path.Combine(Path.GetTempPath(), "LandMark-Debug-Demo");
         Directory.CreateDirectory(folder);
         SettingsStore.UseFolder(folder);
-        CommandChannel.PipeSuffix = ".Demo";
+        CommandChannel.PipeSuffix = ".Debug.Demo";
         // Never read the real EVE game logs: an empty folder of the demo's own.
         var logs = Path.Combine(folder, "Gamelogs");
         Directory.CreateDirectory(logs);
         LandMark.Combat.GameLogReader.FolderOverride = logs;
-        DemoData.Write(Path.Combine(folder, "settings.json"));
         return true;
     }
 }

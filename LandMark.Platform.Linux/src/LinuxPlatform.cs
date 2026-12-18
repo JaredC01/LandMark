@@ -261,17 +261,21 @@ public sealed class LinuxPlatform : IWindowPlatform
 
     public void RequestClose(nint window) => Command("close", window);
 
-    public IReadOnlyList<CoveringWindow> WindowsAbove(nint window)
+    public IReadOnlyList<CoveringWindow>? WindowsAbove(nint window) => CaptureVisibility()(window);
+
+    public Func<nint, IReadOnlyList<CoveringWindow>?> CaptureVisibility()
     {
-        if (Id(window) is not { } id) return Array.Empty<CoveringWindow>();
-        if (_bridge.Query(new JsonObject { ["op"] = "above", ["id"] = id }) is not JsonObject r || r["above"] is not JsonArray a)
-            return Array.Empty<CoveringWindow>();
+        if (_bridge.Query(new JsonObject { ["op"] = "stacking" })?["stack"] is not JsonArray a)
+            return _ => null;
+        var offsets = new Dictionary<string, int>();
         var list = new List<CoveringWindow>();
         lock (_lock)
         {
             if (_others.Count > 200) _others.Clear();
-            foreach (var o in a.OfType<JsonObject>())
+            foreach (var o in a.OfType<JsonObject>().Reverse())
             {
+                offsets[(string)o["id"]!] = list.Count;
+                if (o["frame"] == null) continue;
                 // Not a client, so no lasting handle: a negative one, only good for Describe.
                 var h = (nint)(-(++_nextOther));
                 var rect = RectD.From(o["frame"]).Round();
@@ -280,7 +284,9 @@ public sealed class LinuxPlatform : IWindowPlatform
                 list.Add(new CoveringWindow(h, pid, rect));
             }
         }
-        return list;
+        var covers = list.ToArray();
+        return h => Id(h) is { } id && offsets.TryGetValue(id, out int count)
+            ? new ArraySegment<CoveringWindow>(covers, 0, count) : (IReadOnlyList<CoveringWindow>?)null;
     }
 
     public string Describe(nint window) =>

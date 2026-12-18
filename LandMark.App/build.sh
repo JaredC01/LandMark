@@ -6,22 +6,36 @@
 # build as a different app.
 set -euo pipefail
 cd "$(dirname "$0")"
+if [ -f ../../../EULA-REVIEW.md ] || [ -f ../../../tools/release.py ]; then
+  echo "Use a verified source export for packaging." >&2
+  exit 1
+fi
 
 echo
 echo " LandMark - Bookmark your clients. Land at zero every launch."
 echo " -----------------------------------------------------------"
 echo
 
-if ! command -v dotnet >/dev/null || ! dotnet --list-sdks | grep -q '^1[0-9]\.'; then
+if ! command -v dotnet >/dev/null || ! grep -q '^1[0-9]\.' <<<"$(dotnet --list-sdks)"; then
   echo "The .NET 10 SDK wasn't found. Install it with:  brew install --cask dotnet-sdk"
   exit 1
 fi
 
 VERSION=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' LandMark.App.csproj | head -1)
+if [ -z "$VERSION" ]; then
+  echo "No version found in LandMark.App.csproj." >&2
+  exit 1
+fi
 SHORT=${VERSION%%-*}
 RID=osx-arm64
 echo "Version $VERSION ($RID)"
 echo
+
+# Never leave an older build of this version beside a new one: a failed step leaves no file to mistake for it.
+rm -f "../output/macos/LandMark-$VERSION.dmg" "../output/macos/LandMark-$VERSION.app.zip" \
+  "../output/linux/LandMark-$VERSION-linux-x64.tar.gz"
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
 
 PUBLISH=publish/$RID
 APP=dist/LandMark.app
@@ -29,14 +43,15 @@ rm -rf "$PUBLISH" "$APP"
 mkdir -p dist
 
 echo "Building..."
-dotnet publish LandMark.App.csproj -f net10.0 -c Release -r $RID --self-contained true -o "$PUBLISH" -nologo -v quiet
+dotnet publish LandMark.App.csproj -f net10.0 -c Release -r $RID --self-contained true \
+  -p:DebugType=None -p:DebugSymbols=false -o "$PUBLISH" -nologo -v quiet
 
 echo "Making LandMark.app..."
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp -R "$PUBLISH"/. "$APP/Contents/MacOS/"
 
 # App icon from assets/LandMark-mac.png.
-ICONSET=$(mktemp -d)/LandMark.iconset
+ICONSET=$WORK/LandMark.iconset
 mkdir -p "$ICONSET"
 # The Mac artwork (1024 px, on Apple's icon grid) is its own file: the Windows icon fills its square edge to
 # edge, which macOS 26 shrinks onto a grey tile. Redraw it with tools/icon.
@@ -77,28 +92,36 @@ PLIST
 
 echo "Signing (ad-hoc)..."
 codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 
 echo "Making the disk image..."
-STAGE=$(mktemp -d)
+STAGE=$WORK/dmg
+mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 DMG=dist/LandMark-$VERSION.dmg
 rm -f "$DMG"
 hdiutil create -volname "LandMark $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
-rm -rf "$STAGE"
+
+# Linux (KDE Plasma 6) from the same commit, packed here so the executable flags survive (a .tar.gz made on
+# Windows loses them). build-linux.sh is the same script Linux users run. It runs before the Mac files are
+# copied, so output/ only gets this version's Mac files when both builds finished.
+./build-linux.sh --quiet
 
 # Copy the finished files to the output folder (output/windows holds the Windows builds).
 echo "Copying to output/macos..."
 OUT=../output/macos
 mkdir -p "$OUT"
-cp -f "$DMG" "$OUT/"
-rm -f "$OUT/LandMark-$VERSION.app.zip"
-ditto -c -k --keepParent "$APP" "$OUT/LandMark-$VERSION.app.zip"
+ditto -c -k --keepParent "$APP" "$WORK/LandMark-$VERSION.app.zip"
+# Copy beside the final names, then rename, so a failed copy never leaves a partial file.
+trap 'rm -rf "$WORK"; rm -f "$OUT"/.LandMark-*.partial' EXIT
+for FILE in "$DMG" "$WORK/LandMark-$VERSION.app.zip"; do
+  BASE=$(basename "$FILE")
+  cp -f "$FILE" "$OUT/.$BASE.partial"
+  cmp -s "$FILE" "$OUT/.$BASE.partial"
+  mv -f "$OUT/.$BASE.partial" "$OUT/$BASE"
+done
 OUT=$(cd "$OUT" && pwd)
-
-# Linux (KDE Plasma 6) from the same commit, packed here so the executable flags survive (a .tar.gz made on
-# Windows loses them). build-linux.sh is the same script Linux users run.
-./build-linux.sh --quiet
 
 echo
 echo "Done."

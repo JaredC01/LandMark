@@ -148,8 +148,10 @@ public sealed class WindowsClientAudio : IClientAudioPlatform
 
     public IDisposable Capture(uint pid, Action<float[], int> samples) => new CaptureHandle((int)pid, samples);
 
-    private sealed class CaptureHandle : IDisposable
+    private sealed class CaptureHandle : IDisposable, ICaptureStatus
     {
+        private volatile bool _failed;
+        public bool Failed => _failed;
         private ProcessCapture? _capture;
         private bool _disposed;
         private readonly object _gate = new();
@@ -162,17 +164,32 @@ public sealed class WindowsClientAudio : IClientAudioPlatform
 
         private async Task StartAsync(int pid, Action<float[], int> samples)
         {
-            try
+            for (int attempt = 0; ; attempt++)
             {
-                var cap = await ProcessCapture.StartAsync(pid).ConfigureAwait(false);
-                cap.Samples += (buf, n, _) => samples(buf, n);
-                lock (_gate)
+                try
                 {
-                    if (_disposed) { cap.Dispose(); return; }
-                    _capture = cap;
+                    await OpenAsync(pid, samples).ConfigureAwait(false);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    Log.Write($"Couldn't capture client pid {pid}: {ex.Message}");
+                    if (attempt == 2) { _failed = true; return; }
+                    await Task.Delay(250 * (attempt + 1)).ConfigureAwait(false);
+                    lock (_gate) if (_disposed) return;
                 }
             }
-            catch (Exception ex) { Log.Write($"Couldn't capture client pid {pid}: {ex.Message}"); }
+        }
+
+        private async Task OpenAsync(int pid, Action<float[], int> samples)
+        {
+            var cap = await ProcessCapture.StartAsync(pid).ConfigureAwait(false);
+            cap.Samples += (buf, n, _) => samples(buf, n);
+            lock (_gate)
+            {
+                if (_disposed) { cap.Dispose(); return; }
+                _capture = cap;
+            }
         }
 
         public void Dispose()

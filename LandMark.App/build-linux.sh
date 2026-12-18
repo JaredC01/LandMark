@@ -4,6 +4,10 @@
 # build.sh calls it after the Mac build.
 set -euo pipefail
 cd "$(dirname "$0")"
+if [ -f ../../../EULA-REVIEW.md ] || [ -f ../../../tools/release.py ]; then
+  echo "Use a verified source export for packaging." >&2
+  exit 1
+fi
 
 if [ "${1:-}" != --quiet ]; then
   echo
@@ -15,7 +19,7 @@ fi
 # Microsoft's install script puts the SDK in ~/.dotnet; prefer it, since distributions' SDKs can lag behind
 # the .NET security updates LandMark requires (LandMarkMinRuntime in LandMark.App.csproj).
 if [ -x "$HOME/.dotnet/dotnet" ]; then PATH=$HOME/.dotnet:$PATH; fi
-if ! command -v dotnet >/dev/null || ! dotnet --list-sdks | grep -q '^1[0-9]\.'; then
+if ! command -v dotnet >/dev/null || ! grep -q '^1[0-9]\.' <<<"$(dotnet --list-sdks)"; then
   echo "The .NET 10 SDK wasn't found. Install it with Microsoft's install script (no sudo; it goes in ~/.dotnet):"
   echo "    curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 10.0"
   exit 1
@@ -26,44 +30,63 @@ if ! command -v python3 >/dev/null; then
 fi
 
 VERSION=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' LandMark.App.csproj | head -1)
+if [ -z "$VERSION" ]; then
+  echo "No version found in LandMark.App.csproj." >&2
+  exit 1
+fi
 RID=linux-x64
 NAME=LandMark-$VERSION-$RID
 echo "Building for Linux: version $VERSION ($RID)"
+OUT=../output/linux
+# Never leave an older package of this version where a failed build could be mistaken for it.
+rm -f "$OUT/$NAME.tar.gz"
 
 PUBLISH=publish/$RID
 rm -rf "${PUBLISH:?}"
 dotnet publish LandMark.App.csproj -f net10.0 -c Release -r $RID --self-contained true -p:PublishSingleFile=true \
-  -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o "$PUBLISH" -nologo -v quiet
+  -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true \
+  -p:DebugType=None -p:DebugSymbols=false -o "$PUBLISH" -nologo -v quiet
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+PARTIAL=
+trap 'rm -rf "$TMP"; [ -z "$PARTIAL" ] || rm -f "$PARTIAL"' EXIT
 STAGE=$TMP/$NAME
 mkdir -p "$STAGE/icons"
 install -m 755 "$PUBLISH/LandMark" "$STAGE/LandMark"
 install -m 755 ../installer/linux/install.sh "$STAGE/install.sh"
-# The private user guide and changelog, when this is the full repo (the Windows setup ships them the same way).
-if [ -f ../../../docs/USER-GUIDE.md ]; then install -m 644 ../../../docs/USER-GUIDE.md "$STAGE/README.md"; fi
-if [ -f ../../../docs/CHANGELOG.md ]; then install -m 644 ../../../docs/CHANGELOG.md "$STAGE/CHANGELOG.md"; fi
+for doc in README.md CHANGELOG.md; do
+  if [ -f "../release-docs/$doc" ]; then install -m 644 "../release-docs/$doc" "$STAGE/$doc"; fi
+done
 # Menu and notification icons: the PNGs inside the Windows .ico, drawn by tools/icon.
 python3 - ../assets/LandMark.ico "$STAGE/icons" <<'PYEOF'
 import struct, sys
 ico, out = sys.argv[1], sys.argv[2]
 d = open(ico, 'rb').read()
+sizes = {16, 24, 32, 48, 64, 128, 256}
+found = set()
 for i in range(struct.unpack('<H', d[4:6])[0]):
     w, h, _, _, _, _, size, off = struct.unpack('<BBBBHHII', d[6 + 16 * i:22 + 16 * i])
     n = w or 256
-    if n in (16, 24, 32, 48, 64, 128, 256):
-        open(f'{out}/LandMark-{n}.png', 'wb').write(d[off:off + size])
+    if n in sizes:
+        png = d[off:off + size]
+        if not png.startswith(b'\x89PNG'):
+            sys.exit(f'The {n} px image in LandMark.ico is not a PNG.')
+        open(f'{out}/LandMark-{n}.png', 'wb').write(png)
+        found.add(n)
+if found != sizes:
+    sys.exit('LandMark.ico is missing icon sizes: ' + ', '.join(map(str, sorted(sizes - found))))
 PYEOF
 
-OUT=../output/linux
 mkdir -p "$OUT"
-rm -f "${OUT:?}/${NAME:?}.tar.gz"
-if tar --version 2>/dev/null | grep -q bsdtar; then
+# Write beside the final name, then rename, so a failed write never leaves a partial package.
+PARTIAL="$OUT/.$NAME.tar.gz.partial"
+rm -f "$PARTIAL"
+if grep -q bsdtar <<<"$(tar --version 2>/dev/null)"; then
   # macOS: leave out Apple's extra file data, which Linux's tar would warn about.
-  COPYFILE_DISABLE=1 tar --no-mac-metadata -czf "$OUT/$NAME.tar.gz" -C "$TMP" "$NAME"
+  COPYFILE_DISABLE=1 tar --no-mac-metadata -czf "$PARTIAL" -C "$TMP" "$NAME"
 else
-  tar -czf "$OUT/$NAME.tar.gz" -C "$TMP" "$NAME"
+  tar -czf "$PARTIAL" -C "$TMP" "$NAME"
 fi
+mv -f "$PARTIAL" "$OUT/$NAME.tar.gz"
 OUT=$(cd "$OUT" && pwd)
 echo "Linux package: $OUT/$NAME.tar.gz"

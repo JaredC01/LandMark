@@ -11,11 +11,16 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+#if DEBUG
+        // Debug sessions always use simulated clients, audio, shell and settings.
+        args = ["--demo", .. args];
+#else
         // The hidden audio guard: no window, no single-instance check. It waits for LandMark to end, then puts
         // EVE clients back on the default output (Windows).
         if (args.Length == 2 && args[0] == "--audio-guard" && int.TryParse(args[1], out int parentPid))
             return PlatformFactory.RunAudioGuard(parentPid);
 
+#endif
         bool restarting = args.Any(a => a.Equals("--restart", StringComparison.OrdinalIgnoreCase));
 #if DEBUG
         // Developer demo mode (README screenshots): its own settings, lock and pipe, beside a real LandMark.
@@ -29,7 +34,7 @@ internal static class Program
         // anywhere. Windows keeps Local\ (its sessions are per user already, and Setup checks that name).
         string scope = OperatingSystem.IsWindows() ? @"Local\" : @"Global\";
         string suffix = OperatingSystem.IsWindows() ? "" : "." + Environment.UserName;
-        using var mutex = new Mutex(true, scope + (demo ? "LandMark.Demo" : "LandMark.SingleInstance") + suffix, out bool firstInstance);
+        using var mutex = new Mutex(true, scope + (demo ? "LandMark.Debug.Demo" : "LandMark.SingleInstance") + suffix, out bool firstInstance);
         if (!firstInstance && restarting)
         {
             // A restart: wait for the previous copy to finish closing.
@@ -58,6 +63,10 @@ internal static class Program
             Log.Write((e.IsTerminating ? "LandMark stopped because of an unexpected error: " : "Unexpected error: ") + (e.ExceptionObject?.ToString() ?? "unknown"));
         TaskScheduler.UnobservedTaskException += (_, e) => Log.Write(e.Exception);
 
+#if DEBUG
+        // Only the primary instance initializes the simulated profile.
+        LandMark.Demo.DemoData.Write(Path.Combine(SettingsStore.Folder, "settings.json"));
+#endif
         var store = new SettingsStore();
         store.Load();
 

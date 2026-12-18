@@ -822,42 +822,41 @@ public sealed unsafe class MacPlatform : IWindowPlatform
     /// skips the menu bar, Dock, notification banners and other overlays. Off-screen Spaces, minimized and
     /// hidden windows aren't in the on-screen list at all.
     /// </summary>
-    public IReadOnlyList<CoveringWindow> WindowsAbove(nint window)
+    public IReadOnlyList<CoveringWindow>? WindowsAbove(nint window) => CaptureVisibility()(window);
+
+    public Func<nint, IReadOnlyList<CoveringWindow>?> CaptureVisibility()
     {
+        var offsets = new Dictionary<uint, int>();
         var list = new List<CoveringWindow>();
         try
         {
             var arr = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, 0);
-            if (arr == 0) return list;
+            if (arr == 0) return _ => null;
             try
             {
-                bool found = false;
                 var n = CFArrayGetCount(arr);
                 for (nint i = 0; i < n; i++)
                 {
                     var d = CFArrayGetValueAtIndex(arr, i);
                     var id = (uint)(Long(CFDictionaryGetValue(d, S("kCGWindowNumber"))) ?? 0);
-                    if (id == (uint)window)
-                    {
-                        found = true;
-                        break;
-                    }
+                    offsets[id] = list.Count;
                     if ((Long(CFDictionaryGetValue(d, S("kCGWindowLayer"))) ?? -1) != 0) continue;
                     if ((Double(CFDictionaryGetValue(d, S("kCGWindowAlpha"))) ?? 1) < 0.15) continue;
                     if (Bounds(d) is not { } r || r.Width <= 0 || r.Height <= 0) continue;
                     var pid = (uint)(Long(CFDictionaryGetValue(d, S("kCGWindowOwnerPID"))) ?? 0);
                     list.Add(new CoveringWindow((nint)id, pid, r));
                 }
-                if (!found) list.Clear(); // not on screen: nothing can be said to cover it
             }
             finally { CFRelease(arr); }
         }
         catch (Exception ex)
         {
             Log.Write(ex);
-            list.Clear();
+            return _ => null;
         }
-        return list;
+        var covers = list.ToArray();
+        return h => offsets.TryGetValue((uint)h, out int count)
+            ? new ArraySegment<CoveringWindow>(covers, 0, count) : (IReadOnlyList<CoveringWindow>?)null;
     }
 
     private static Rectangle? Bounds(nint dict)

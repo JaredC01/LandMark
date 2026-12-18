@@ -1,6 +1,12 @@
 namespace LandMark.Platform;
 
 /// <summary>Whether client audio can be turned on.</summary>
+/// Reports failures that happen after Capture returns.
+public interface ICaptureStatus
+{
+    bool Failed { get; }
+}
+
 public enum AudioSetup
 {
     Ready,

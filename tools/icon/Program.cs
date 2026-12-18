@@ -6,7 +6,8 @@
 //
 // Every size uses one layout on a 16-unit grid (DrawMonitor), so proportions match from 16 to 1024 px:
 // green gradient tile, monitor, mint horizon over green ground, an orange pin inside the screen with a
-// dark center dot (hand-placed at 16 and 20 px), stars from 32 px, a short stand. Parts are whole pixels, so it stays
+// dark center dot (hand-placed at 16 and 20 px), a guide star from 32 px, a short stand.
+// Paused icons keep the frame and stand, with two light bars instead of the pin and sky. Parts are whole pixels, so it stays
 // crisp. Windows: a rounded square filling the canvas. macOS: Apple's grid (inset squircle with a soft shadow).
 //
 // Run from the repo root on Windows or a Mac:
@@ -114,16 +115,21 @@ static SKPath Pin()
 /// One icon size on its tile: Windows fills the canvas (corner radius 20 %); mac is inset about 10 % (Apple's grid)
 /// for the small Finder sizes. The monitor is drawn by DrawMonitor.
 /// </summary>
-static SKBitmap DrawSmall(int n, bool mac)
+static SKBitmap DrawSmall(int n, bool mac, bool paused = false)
 {
     var bmp = new SKBitmap(new SKImageInfo(n, n, SKColorType.Rgba8888, SKAlphaType.Premul));
     using var c = new SKCanvas(bmp);
     c.Clear(SKColors.Transparent);
     int m = mac ? (int)Math.Round(n * 0.1) : 0, T = n - 2 * m;
     using var tile = RoundRect(m, m, T, T, T * 0.2f);
-    VGradient(c, tile, m, m + T, (0, Hex(0x2a3a34)), (1, Hex(0x151e1b)));
+    if (paused)
+    {
+        using var background = new SKPaint { Color = Hex(0x293031), IsAntialias = true };
+        c.DrawPath(tile, background);
+    }
+    else VGradient(c, tile, m, m + T, (0, Hex(0x2a3a34)), (1, Hex(0x151e1b)));
 
-    DrawMonitor(c, m, T, n);
+    DrawMonitor(c, m, T, paused);
     c.Flush();
     return bmp;
 }
@@ -138,7 +144,7 @@ static SKBitmap DrawSmall(int n, bool mac)
 ///   20 px: hand-placed rows (frame at row 3, so the screen is wider than tall) with a 6×9 pin and one row of ground.
 ///   24 px and up: a widescreen monitor (about 3 : 2) using nearly the whole width, scaled from the tile size.
 /// </summary>
-static void DrawMonitor(SKCanvas c, int m, int T, int n)
+static void DrawMonitor(SKCanvas c, int m, int T, bool paused)
 {
     int R(double v) => (int)Math.Round(v, MidpointRounding.AwayFromZero);
     int One(double v) => Math.Max(1, R(v));
@@ -175,13 +181,31 @@ static void DrawMonitor(SKCanvas c, int m, int T, int n)
     if (mask != null) { frameTop += m; frameBottom += m; }
     int left = m + side, right = m + T - side;
 
-    using var fill = new SKPaint { IsAntialias = true, Color = Hex(0xd9d6cc) };
+    using var fill = new SKPaint { IsAntialias = true, Color = paused ? Hex(0xb6bdbb) : Hex(0xd9d6cc) };
     float corner = Math.Max(1, frameT * 0.75f);
     c.DrawRoundRect(new SKRect(left, frameTop, right, frameBottom), corner, corner, fill);
     var screen = new SKRect(left + frameT, frameTop + frameT, right - frameT, frameBottom - frameT);
     var screenColor = Hex(0x172424);
     using var dark = new SKPaint { Color = screenColor };
     c.DrawRect(screen, dark);
+    float cx = m + T / 2f;
+    // Stand: a neck row (or more) under the monitor, then the base.
+    float neckLeft = cx - neckW / 2f, baseLeft = cx - baseW / 2f;
+    c.DrawRect(new SKRect(neckLeft, frameBottom, neckLeft + neckW, frameBottom + neck), fill);
+    float baseR = baseH / 2f;
+    c.DrawRoundRect(new SKRect(baseLeft, frameBottom + neck, baseLeft + baseW, frameBottom + neck + baseH), baseR, baseR, fill);
+
+    if (paused)
+    {
+        // Integer edges keep the bars visibly separated even in a 16 px tray slot.
+        int bar = Math.Max(2, R(T * 0.098)), halfGap = Math.Max(1, R(T * 0.051));
+        int inset = T <= 20 ? 2 : One(screen.Height * 0.18);
+        using var paint = new SKPaint { Color = Hex(0xe6e9e5) };
+        foreach (float x in new[] { cx - halfGap - bar, cx + halfGap })
+            c.DrawRect(x, screen.Top + inset, bar, screen.Height - 2 * inset, paint);
+        return;
+    }
+
     static SKColor Blend(SKColor a, SKColor b, double f) =>
         new((byte)(b.Red + (a.Red - b.Red) * f), (byte)(b.Green + (a.Green - b.Green) * f), (byte)(b.Blue + (a.Blue - b.Blue) * f));
     float lineTop = screen.Bottom - ground - line;
@@ -190,20 +214,30 @@ static void DrawMonitor(SKCanvas c, int m, int T, int n)
     using var rim = new SKPaint { Color = Hex(0x6fd6b0) };
     c.DrawRect(new SKRect(screen.Left, lineTop, screen.Right, lineTop + line), rim);
 
-    // Stars from 32 px up, beside the pin.
+    // One four-point guide star and three quieter points. Keep tiny tray icons clear.
     if (T >= 32)
     {
-        using var star = new SKPaint { Color = Hex(0xcfd8d4, 0.75f) };
-        int sz = One(T / 24.0);
-        foreach (var (fx, fy) in new[] { (0.1, 0.2), (0.86, 0.16), (0.2, 0.6), (0.78, 0.55) })
-        {
-            float sx = R(screen.Left + screen.Width * fx), sy = R(screen.Top + (lineTop - screen.Top) * fy);
-            c.DrawRect(new SKRect(sx, sy, sx + sz, sy + sz), star);
-        }
+        using var star = new SKPaint { Color = Hex(0xb6ccc5), IsAntialias = true };
+        using var guide = new SKPath();
+        guide.MoveTo(0, -15);
+        guide.QuadTo(2, -1, 14, 0);
+        guide.QuadTo(2, 2, 0, 15);
+        guide.QuadTo(-2, 2, -14, 0);
+        guide.QuadTo(-2, -1, 0, -15);
+        guide.Close();
+        c.Save();
+        c.Translate(m + T * 57f / 256, m + T * 82f / 256);
+        float scale = Math.Max(T / 256f, 0.15f);
+        c.Scale(scale, scale);
+        c.DrawPath(guide, star);
+        c.Restore();
+
+        star.Color = Hex(0x9eadab);
+        foreach (var (x, y, radius) in new[] { (194, 80, 5), (181, 119, 4), (74, 125, 4) })
+            c.DrawCircle(m + T * x / 256f, m + T * y / 256f, Math.Max(0.75f, T * radius / 256f), star);
     }
 
     // Pin: from the gap below the screen's top to its tip inside the horizon line.
-    float cx = m + T / 2f;
     float pinTop = screen.Top + gap, tipY = lineTop + line;
     SKColor Orange(double f) => new((byte)(0xff + (0xef - 0xff) * f), (byte)(0xb8 + (0x8f - 0xb8) * f), (byte)(0x4a + (0x1a - 0x4a) * f));
     if (mask != null)
@@ -248,41 +282,9 @@ static void DrawMonitor(SKCanvas c, int m, int T, int n)
         using var dot = new SKPaint { IsAntialias = true, Color = screenColor };
         c.DrawCircle(cx, cy, r * 0.36f, dot);
     }
-
-    // Stand: a neck row (or more) under the monitor, then the base.
-    float neckLeft = cx - neckW / 2f, baseLeft = cx - baseW / 2f;
-    c.DrawRect(new SKRect(neckLeft, frameBottom, neckLeft + neckW, frameBottom + neck), fill);
-    float baseR = baseH / 2f;
-    c.DrawRoundRect(new SKRect(baseLeft, frameBottom + neck, baseLeft + baseW, frameBottom + neck + baseH), baseR, baseR, fill);
 }
 
-static SKBitmap DrawWindows(int n, bool paused)
-{
-    var icon = DrawSmall(n, mac: false);
-    return paused ? Paused(icon) : icon;
-}
-
-/// <summary>The paused tray icon: the same icon in grays and partly see-through, like the old paused icon, so it reads as "off".</summary>
-static SKBitmap Paused(SKBitmap src)
-{
-    var dst = new SKBitmap(src.Info);
-    using var c = new SKCanvas(dst);
-    c.Clear(SKColors.Transparent);
-    using var p = new SKPaint();
-    // Luminance to gray (lifted a little so the dark tile stays visible), at 65 % opacity.
-    float[] m =
-    [
-        0.2126f * 0.85f, 0.7152f * 0.85f, 0.0722f * 0.85f, 0, 0.12f,
-        0.2126f * 0.85f, 0.7152f * 0.85f, 0.0722f * 0.85f, 0, 0.12f,
-        0.2126f * 0.85f, 0.7152f * 0.85f, 0.0722f * 0.85f, 0, 0.12f,
-        0, 0, 0, 0.65f, 0,
-    ];
-    p.ColorFilter = SKColorFilter.CreateColorMatrix(m);
-    c.DrawBitmap(src, 0, 0, p);
-    c.Flush();
-    src.Dispose();
-    return dst;
-}
+static SKBitmap DrawWindows(int n, bool paused) => DrawSmall(n, mac: false, paused: paused);
 
 /// <summary>A 24-bit bottom-up BMP (what Inno Setup's wizard images must be), from an opaque bitmap.</summary>
 static void WriteBmp(string path, SKBitmap bmp)
@@ -395,7 +397,7 @@ static SKBitmap DrawMac()
     c.Save();
     c.ClipPath(squircle, antialias: true);
     VGradient(c, squircle, 100, 924, (0, Hex(0x25352f)), (1, Hex(0x0f1714)));
-    DrawMonitor(c, 100, 824, 1024);
+    DrawMonitor(c, 100, 824, paused: false);
     using var sheen = new SKPaint { IsAntialias = true };
     sheen.Shader = SKShader.CreateLinearGradient(new SKPoint(0, 100), new SKPoint(0, 100 + 824 * 0.4f),
         [Hex(0xffffff, 0.13f), Hex(0xffffff, 0)], [0, 1], SKShaderTileMode.Clamp);

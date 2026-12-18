@@ -1,2 +1,4 @@
 # Shell scripts run on macOS and Linux: keep them with Unix line endings on every checkout.
 *.sh text eol=lf
+# Batch files need Windows line endings: cmd.exe can misread labels in an LF-only file.
+*.bat text eol=crlf

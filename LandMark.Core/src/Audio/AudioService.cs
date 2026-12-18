@@ -17,6 +17,7 @@ public sealed class AudioService : IDisposable
     private readonly IUiTimer _timer;
     private readonly AudioMixer _mixer = new();
     private readonly Dictionary<uint, IDisposable> _captures = new();
+    private readonly HashSet<uint> _failedCaptures = new();
     private readonly HashSet<uint> _cleaned = new();
     private IDisposable? _output;
     private int _ticks;
@@ -88,7 +89,12 @@ public sealed class AudioService : IDisposable
     public string SetupNote => _audio.SetupNote;
     public int ClientCount => _captures.Count;
     /// <summary>Set when a client's output was changed away from LandMark (e.g. in Windows' Volume mixer).</summary>
-    public string? Warning => _warning;
+    public string? Warning => _failedCaptures.Count switch
+    {
+        0 => _warning,
+        1 => "Couldn't capture 1 client's sound. Playing it through the default audio device.",
+        var n => $"Couldn't capture {n} clients' sound. Playing them through the default audio device.",
+    };
     public uint FocusedPid { get; private set; }
     /// <summary>Why client audio isn't running although it's turned on (shown in Settings), or null.</summary>
     public string? StartError { get; private set; }
@@ -157,6 +163,8 @@ public sealed class AudioService : IDisposable
             _audio.Unroute(pid);
         }
         _captures.Clear();
+        _failedCaptures.Clear();
+        _sides.Clear();
         _mixer.Clear();
         CloseOutput();
         ResetOutputState();
@@ -308,6 +316,7 @@ public sealed class AudioService : IDisposable
     /// <summary>Sends every client back through LandMark after someone changed it (the warning's button).</summary>
     public void Reroute()
     {
+        _failedCaptures.Clear();
         foreach (var pid in _captures.Keys) _audio.Route(pid);
         _warning = null;
         Changed?.Invoke();
@@ -453,10 +462,16 @@ public sealed class AudioService : IDisposable
     private bool SyncClients()
     {
         var pids = _engine.Clients.Select(c => c.Pid).ToHashSet();
-        bool changed = false;
-        foreach (var pid in pids.Where(p => !_captures.ContainsKey(p)).ToList())
+        bool changed = _failedCaptures.RemoveWhere(pid => !pids.Contains(pid)) > 0;
+        foreach (var pid in pids.Where(p => !_captures.ContainsKey(p) && !_failedCaptures.Contains(p)))
         {
-            if (!_audio.Route(pid)) Log.Write($"Couldn't route client pid {pid}; it plays directly.");
+            if (!_audio.Route(pid))
+            {
+                Log.Write($"Couldn't route client pid {pid}; leaving playback alone.");
+                _failedCaptures.Add(pid);
+                changed = true;
+                continue;
+            }
             _mixer.Add(pid);
             try
             {
@@ -468,10 +483,18 @@ public sealed class AudioService : IDisposable
                 Log.Write(ex);
                 _mixer.Remove(pid);
                 _audio.Unroute(pid);
+                _failedCaptures.Add(pid);
+                changed = true;
             }
         }
-        foreach (var pid in _captures.Keys.Where(p => !pids.Contains(p)).ToList())
+        foreach (var pid in _captures.Keys.Where(p => !pids.Contains(p) || _captures[p] is ICaptureStatus { Failed: true }).ToList())
         {
+            if (pids.Contains(pid))
+            {
+                _audio.Unroute(pid);
+                _failedCaptures.Add(pid);
+            }
+            _sides.Remove(pid);
             try { _captures[pid].Dispose(); } catch (Exception ex) { Log.Write(ex); }
             _captures.Remove(pid);
             _mixer.Remove(pid);

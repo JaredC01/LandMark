@@ -163,6 +163,7 @@ internal sealed class App : Application
         };
         if (PlatformSettings != null) PlatformSettings.ColorValuesChanged += (_, _) => OnSystemThemeChanged();
         Shell.Start();
+        _store.SaveFailed += () => OnStatus("Your settings couldn't be saved. Recent changes may be lost when LandMark closes. Check that the drive has free space and the settings folder isn't read-only.", true);
 
         // macOS has no installer to ask about opening at login, so it starts off there.
         if (Mac && _store.IsFirstRun)
@@ -212,7 +213,7 @@ internal sealed class App : Application
         if (Program.Launch.Command is { } startup)
         {
             startup.Notify = true;
-            _engine.Delay(1500, () => Execute(startup));
+            _engine.Delay(1500, () => { _ = Task.Run(() => HandleChannelRequest(startup)); });
         }
 
         if (!Program.Launch.TrayOnly || _store.IsFirstRun) ShowMainWindow();
@@ -400,7 +401,10 @@ internal sealed class App : Application
         if (_exiting) return new CommandResponse { Ok = false, Message = "LandMark is closing." };
         try
         {
-            return Dispatcher.UIThread.Invoke(() => Execute(request));
+            var visibility = Windows.CaptureVisibility();
+            return Dispatcher.UIThread.Invoke(() => _exiting
+                ? new CommandResponse { Ok = false, Message = "LandMark is closing." }
+                : Execute(request, visibility));
         }
         catch (Exception ex)
         {
@@ -410,7 +414,7 @@ internal sealed class App : Application
     }
 
     /// <summary>Runs a command from the command line or the Macro Deck plugin.</summary>
-    private CommandResponse Execute(CommandRequest request)
+    private CommandResponse Execute(CommandRequest request, Func<nint, IReadOnlyList<LandMark.Platform.CoveringWindow>?> visibility)
     {
         bool ok = true;
         string message;
@@ -506,7 +510,7 @@ internal sealed class App : Application
                 message = _engine.RestoreAll();
                 break;
             case "toggle-clients":
-                message = _engine.ToggleClients();
+                message = _engine.ToggleClients(visibility);
                 break;
             case "cycle-stack":
                 message = _engine.CycleStack();
@@ -549,7 +553,7 @@ internal sealed class App : Application
             if (request.Notify) OnStatus(message, true);
         }
 
-        var summary = _engine.SummarizeClients();
+        var summary = _engine.SummarizeClients(visibility);
         return new CommandResponse
         {
             ClientState = summary.State,
@@ -562,7 +566,7 @@ internal sealed class App : Application
             ActiveLayout = _store.Active.Name,
             Paused = _store.Settings.Paused,
             // In the shared list order: the plugin's lists and Cycle / Next / Previous follow it.
-            Layouts = _engine.OrderedLayouts().Select(l => l.Name).ToList(),
+            Layouts = names,
             RunningClients = _engine.Clients.Count(c => c.Character != null),
             Characters = _store.Settings.Characters.ToList(),
             RunningCharacters = _engine.Clients.Where(c => c.Character != null).Select(c => c.Character!)

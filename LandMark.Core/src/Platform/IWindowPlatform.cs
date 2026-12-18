@@ -125,7 +125,11 @@ public interface IWindowPlatform : IDisposable
     /// Windows stacked above this one that can hide it: visible, not minimized, not on another desktop
     /// or Space, not always-on-top, not click-through, and not nearly see-through.
     /// </summary>
-    IReadOnlyList<CoveringWindow> WindowsAbove(nint window);
+    IReadOnlyList<CoveringWindow>? WindowsAbove(nint window);
+
+    // Called on a command worker. The returned lookup runs on the UI thread.
+    // A null result means the compositor could not establish visibility.
+    Func<nint, IReadOnlyList<CoveringWindow>?> CaptureVisibility() => WindowsAbove;
 
     /// <summary>A one-line description of any window, for the log.</summary>
     string Describe(nint window);

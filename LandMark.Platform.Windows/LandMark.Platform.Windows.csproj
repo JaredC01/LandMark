@@ -29,5 +29,4 @@
     <!-- Client audio: device list and WASAPI playback (capture and the per-app device are LandMark's own code). -->
     <PackageReference Include="NAudio.Wasapi" Version="2.4.0" />
   </ItemGroup>
-
 </Project>

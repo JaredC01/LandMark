@@ -274,25 +274,44 @@ public sealed class SettingsStore
                 Settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Options) ?? new AppSettings();
             else
                 IsFirstRun = true;
+            Normalize();
         }
         catch (Exception ex)
         {
             Log.Write(ex);
             try { File.Copy(FilePath, FilePath + ".unreadable", true); } catch { }
             Settings = new AppSettings();
+            try
+            {
+                if (File.Exists(FilePath + ".bak"))
+                    Settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath + ".bak"), Options) ?? new();
+                Normalize();
+            }
+            catch (Exception recovery)
+            {
+                Log.Write(recovery);
+                Settings = new();
+                Normalize();
+            }
+            _recovered = true;
         }
-        Normalize();
     }
 
     private void Normalize()
     {
         var s = Settings;
+        s.Layouts = (s.Layouts ?? []).Where(l => l != null && !string.IsNullOrWhiteSpace(l.Name)).ToList();
+        s.Characters ??= [];
+        s.Monitors = (s.Monitors ?? []).Where(m => m != null).ToList();
         foreach (var layout in s.Layouts)
         {
             var spots = new Dictionary<string, Spot>(StringComparer.OrdinalIgnoreCase);
             foreach (var kv in layout.Spots ?? new Dictionary<string, Spot>())
-                spots[kv.Key] = kv.Value;
+                if (kv.Value != null) spots[kv.Key] = kv.Value;
             layout.Spots = spots;
+            layout.StackOrder = (layout.StackOrder ?? new())
+                .Where(pair => pair.Value != null)
+                .ToDictionary(pair => pair.Key, pair => pair.Value.Where(n => !string.IsNullOrWhiteSpace(n)).ToList());
             layout.IgnoreShowAll = (layout.IgnoreShowAll ?? new List<string>())
                 .Where(n => !string.IsNullOrWhiteSpace(n))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -350,6 +369,9 @@ public sealed class SettingsStore
         }
     }
 
+    private bool _recovered, _saveFailed;
+    public event Action? SaveFailed;
+
     public void Save()
     {
         try
@@ -357,11 +379,20 @@ public sealed class SettingsStore
             Directory.CreateDirectory(Folder);
             var tmp = FilePath + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(Settings, Options));
-            File.Move(tmp, FilePath, true);
+            if (!_recovered && File.Exists(FilePath))
+                File.Replace(tmp, FilePath, FilePath + ".bak");
+            else
+                File.Move(tmp, FilePath, true);
+            _recovered = _saveFailed = false;
         }
         catch (Exception ex)
         {
             Log.Write(ex);
+            if (!_saveFailed)
+            {
+                _saveFailed = true;
+                SaveFailed?.Invoke();
+            }
         }
     }
 }

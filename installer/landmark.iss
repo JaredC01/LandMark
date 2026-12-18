@@ -57,9 +57,10 @@ Name: "startup"; Description: "Start LandMark when Windows starts"; GroupDescrip
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "LandMark.exe"; Flags: ignoreversion
 ; The full user guide, installed as README.md, and the changelog. Neither is in the public repository (they live in
-; the maintainer's working folder), so a build from it skips them.
-Source: "..\..\..\docs\USER-GUIDE.md"; DestDir: "{app}"; DestName: "README.md"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "..\..\..\docs\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+; the maintainer's working folder). tools/release.py copies them into release-docs\ when it stages a release, so a
+; build from the public repository alone skips them.
+Source: "..\release-docs\README.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\release-docs\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 ; A private copy Setup runs to ask an already-running LandMark to close before upgrading.
 Source: "{#SourceExe}"; DestName: "LandMark-close-helper.exe"; Flags: dontcopy
 

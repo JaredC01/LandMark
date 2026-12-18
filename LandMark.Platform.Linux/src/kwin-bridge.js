@@ -147,20 +147,17 @@ function onCurrentDesktop(w) {
     return false;
 }
 
-/** Windows stacked above w that can hide it (not minimized, not always on top, not see-through, on this desktop). */
-function above(w) {
+// Send the bottom-to-top order once, retaining positions for non-covering windows.
+function stacking() {
     const out = [];
-    if (!w) return out;
     const stack = workspace.stackingOrder;
-    let past = false;
     for (let i = 0; i < stack.length; i++) {
         const o = stack[i];
-        if (o === w) { past = true; continue; }
-        if (!past) continue;
+        out.push({ id: idOf(o) });
         if (o.minimized || o.keepAbove || !(o.normalWindow || o.dialog)) continue;
         if (o.opacity !== undefined && o.opacity < 0.5) continue;
         if (!onCurrentDesktop(o)) continue;
-        out.push({ pid: o.pid, frame: rectOf(o.frameGeometry), cls: String(o.resourceClass || ""), title: titleOf(o) });
+        out[i] = { id: idOf(o), pid: o.pid, frame: rectOf(o.frameGeometry), cls: String(o.resourceClass || ""), title: titleOf(o) };
     }
     return out;
 }
@@ -205,8 +202,8 @@ function run(c) {
         case "close":
             if (w) w.closeWindow();
             break;
-        case "above":
-            send("Result", { q: c.q, above: above(w) });
+        case "stacking":
+            send("Result", { q: c.q, stack: stacking() });
             break;
         case "overlayShown":
             setOverlayShown(c.title, !!c.shown);

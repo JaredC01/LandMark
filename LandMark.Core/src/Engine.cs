@@ -34,6 +34,7 @@ public sealed class TrackedClient
     public bool AwaitingLogin { get; set; } = true;
     public bool Minimized { get; set; }
     public ClientMode LastKnownMode { get; set; } = ClientMode.Unknown;
+    internal long PlacementVersion;
     public bool PendingPlacement { get; set; }
 
     /// <summary>True while LandMark itself is restoring the client to place it; the restore guard stands down.</summary>
@@ -858,6 +859,7 @@ public sealed partial class Engine : IDisposable
         var target = TargetFor(c, spot, mode, _os.GetRect(c.Handle), out bool displaced);
         if (target is not { } t) return PlaceResult.Skipped;
 
+        c.PlacementVersion++;
         bool inPlace = !force && Near(VisibleRect(c.Handle, mode), t);
         if (inPlace) RecordRect(c, _os.GetRect(c.Handle));
         else if (!MoveTo(c, t, mode)) return PlaceResult.Skipped;
@@ -943,7 +945,12 @@ public sealed partial class Engine : IDisposable
         }
 
         RecordRect(c, _os.GetRect(h));
-        Delay(400, () => Verify(c, target, mode));
+        var version = ++c.PlacementVersion;
+        Delay(400, () =>
+        {
+            if (version == c.PlacementVersion && ReferenceEquals(_clients.GetValueOrDefault(h), c))
+                Verify(c, target, mode);
+        });
         return true;
     }
 
@@ -1176,182 +1183,6 @@ public sealed partial class Engine : IDisposable
         return $"{name} was reset to the full size of monitor {mon.Number}.";
     }
 
-    /// <summary>Saves where the running EVE clients are on screen right now into the viewed layout.</summary>
-    public int Capture() => Capture(ViewedLayout);
-
-    public int Capture(Layout layout)
-    {
-        int n = 0;
-        foreach (var c in _clients.Values)
-        {
-            if (c.Character == null || _os.IsMinimized(c.Handle)) continue;
-            var mode = DetectMode(c.Handle);
-            if (mode == ClientMode.Fullscreen) continue;   // where EVE put it, not a spot; keep the saved one
-            var vis = VisibleRect(c.Handle, mode);
-            var mon = MonitorContaining(Monitors, vis);
-            if (mon == null) continue;
-
-            var spot = layout.Spots.TryGetValue(c.Character, out var old) ? old : new Spot();
-            spot.MonitorId = mon.Id;
-            spot.Exact = null;
-            if (mode == ClientMode.Fullscreen || FillsDisplay(mode))
-            {
-                spot.Zone = Zone.Full;
-            }
-            else
-            {
-                var (zoneWork, scoreWork) = BestZone(mon.WorkArea, vis);
-                var (zoneFull, scoreFull) = BestZone(mon.CoveredArea, vis);
-                bool monDefault = MonitorTaskbarDefault(mon.Id);
-                bool applies = mode == _os.TaskbarSettingMode;
-                bool taskbar = !applies || (mon.HasTaskbar ? scoreWork >= scoreFull : monDefault);
-                spot.Zone = taskbar ? zoneWork : zoneFull;
-                if (applies)
-                    spot.Taskbar = taskbar == monDefault ? TaskbarPref.Default : (taskbar ? TaskbarPref.Show : TaskbarPref.Hide);
-                if (S.CaptureMode == CaptureMode.ExactPosition)
-                    spot.Exact = new ExactRect(vis.X - mon.Bounds.X, vis.Y - mon.Bounds.Y, vis.Width, vis.Height);
-            }
-            layout.Spots[c.Character] = spot;
-            PendingNewCharacters.RemoveAll(p => string.Equals(p, c.Character, StringComparison.OrdinalIgnoreCase));
-            n++;
-        }
-        TidyStacks(layout);
-        _store.Save();
-        Changed?.Invoke();
-        return n;
-    }
-
-    private static (Zone Zone, double Score) BestZone(Rectangle area, Rectangle r)
-    {
-        var best = Zone.Full;
-        double bestScore = -1;
-        foreach (var z in Enum.GetValues<Zone>())
-        {
-            var score = Overlap(ZoneRect(area, z), r);
-            if (score > bestScore)
-            {
-                bestScore = score;
-                best = z;
-            }
-        }
-        return (best, bestScore);
-    }
-
-    private static double Overlap(Rectangle a, Rectangle b)
-    {
-        var i = Rectangle.Intersect(a, b);
-        if (i.IsEmpty) return 0;
-        double inter = (double)i.Width * i.Height;
-        double union = (double)a.Width * a.Height + (double)b.Width * b.Height - inter;
-        return union <= 0 ? 0 : inter / union;
-    }
-
-    /// <summary>Saves a spot for each character. Clients already on that monitor give up the
-    /// space the new one takes and keep the largest piece left. Returns who moved and where.</summary>
-    public List<(string Name, Zone Zone)> AssignSpot(IEnumerable<string> names, string monitorId, Zone zone, out List<string> refused)
-    {
-        var target = ViewedLayout;
-        var dropped = names.ToList();
-        var moved = new List<(string Name, Zone Zone)>();
-        refused = new List<string>();
-
-        // A spot holds at most MaxStackFor(zone) characters. Characters already in that stack don't count twice.
-        {
-            var already = StackMembers(target, monitorId, zone);
-            var newcomers = dropped.Where(n => !already.Contains(n, StringComparer.OrdinalIgnoreCase)).ToList();
-            int room = MaxStackFor(zone) - already.Count;
-            if (newcomers.Count > room)
-            {
-                refused = newcomers.Skip(Math.Max(0, room)).ToList();
-                var drop = refused;
-                dropped.RemoveAll(n => drop.Contains(n, StringComparer.OrdinalIgnoreCase));
-                if (dropped.Count == 0) return moved;
-            }
-        }
-        var stackBefore = StackMembers(target, monitorId, zone).ToList();
-
-        foreach (var kv in target.Spots)
-        {
-            if (dropped.Contains(kv.Key, StringComparer.OrdinalIgnoreCase)) continue;
-            var other = kv.Value;
-            if (other.MonitorId != monitorId || other.Exact != null) continue;
-            var newZone = MakeRoom(other.Zone, zone);
-            if (newZone != other.Zone)
-            {
-                other.Zone = newZone;
-                moved.Add((kv.Key, newZone));
-            }
-        }
-
-        foreach (var name in dropped)
-        {
-            var spot = target.Spots.TryGetValue(name, out var old) ? old : new Spot();
-            spot.MonitorId = monitorId;
-            spot.Zone = zone;
-            spot.Exact = null;
-            target.Spots[name] = spot;
-            PendingNewCharacters.RemoveAll(p => string.Equals(p, name, StringComparison.OrdinalIgnoreCase));
-        }
-        JoinStack(target, monitorId, zone, stackBefore, dropped);
-        _store.Save();
-        Changed?.Invoke();
-        return moved;
-    }
-
-    // Zones as quarters of a monitor: top-left 1, top-right 2, bottom-left 4, bottom-right 8.
-    public static int ZoneMask(Zone z) => z switch
-    {
-        Zone.TopLeft => 1,
-        Zone.TopRight => 2,
-        Zone.BottomLeft => 4,
-        Zone.BottomRight => 8,
-        Zone.TopHalf => 3,
-        Zone.BottomHalf => 12,
-        Zone.LeftHalf => 5,
-        Zone.RightHalf => 10,
-        _ => 15,
-    };
-
-    private static int Quarters(int mask) => System.Numerics.BitOperations.PopCount((uint)mask);
-
-    /// <summary>Where an existing client goes when a new one is dropped onto part of its space.
-    /// Dropping on Full shares the monitor, so nothing moves.</summary>
-    public static Zone MakeRoom(Zone existing, Zone dropped)
-    {
-        if (dropped == Zone.Full) return existing;
-        int own = ZoneMask(existing), taken = ZoneMask(dropped);
-        if ((own & taken) == 0) return existing;
-        int remaining = own & ~taken;
-        if (remaining == 0) return existing;
-
-        Zone? best = null;
-        foreach (var z in Enum.GetValues<Zone>())
-        {
-            int m = ZoneMask(z);
-            if ((m & ~remaining) != 0) continue;
-            if (best == null)
-            {
-                best = z;
-                continue;
-            }
-            int bm = ZoneMask(best.Value);
-            bool larger = Quarters(m) > Quarters(bm);
-            bool sideBySide = Quarters(m) == Quarters(bm)
-                              && (z is Zone.LeftHalf or Zone.RightHalf)
-                              && !(best.Value is Zone.LeftHalf or Zone.RightHalf);
-            if (larger || sideBySide) best = z;
-        }
-        return best ?? existing;
-    }
-
-    public void Unassign(IEnumerable<string> names)
-    {
-        foreach (var name in names) ViewedLayout.Spots.Remove(name);
-        TidyStacks(ViewedLayout);
-        _store.Save();
-        Changed?.Invoke();
-    }
-
     public void SetTaskbarPref(string name, TaskbarPref pref)
     {
         if (ViewedSpotFor(name) is not { } spot) return;
@@ -1378,7 +1209,14 @@ public sealed partial class Engine : IDisposable
         foreach (var layout in S.Layouts)
             foreach (var key in layout.Spots.Where(kv => kv.Value.MonitorId == monitorId).Select(kv => kv.Key).ToList())
                 layout.Spots.Remove(key);
-        foreach (var layout in S.Layouts) layout.StackOrder.Remove(monitorId);
+        foreach (var layout in S.Layouts)
+        {
+            layout.StackOrder.Remove(monitorId); // legacy key
+            foreach (var zone in Enum.GetValues<Zone>())
+                layout.StackOrder.Remove(StackKey(monitorId, zone));
+        }
+        foreach (var zone in Enum.GetValues<Zone>())
+            _stackFront.Remove(StackKey(monitorId, zone));
         S.Monitors.RemoveAll(m => m.Id == monitorId);
         foreach (var c in _clients.Values.Where(c => c.DisplacedFrom == monitorId))
             c.DisplacedFrom = null;
@@ -1418,224 +1256,6 @@ public sealed partial class Engine : IDisposable
         return S.Monitors.Where(k => ids.Contains(k.Id)).ToList();
     }
 
-    // ───────────────────────────── Show and minimize all ─────────────────────────────
-
-    /// <summary>
-    /// Whether a client is minimized, mostly hidden behind other windows, or in front. Windows of any EVE
-    /// process don't count as covering (stacked characters are normal), and neither do always-on-top,
-    /// click-through, nearly see-through or hidden windows (overlays, other virtual desktops). A client is "in front"
-    /// when at least 80% of it is showing.
-    /// </summary>
-    public ClientVisibility GetVisibility(TrackedClient c)
-    {
-        if (_os.IsMinimized(c.Handle)) return Report(c, ClientVisibility.Minimized, null);
-        var mode = ResolveMode(c);
-        var target = mode == ClientMode.Windowed ? (_os.GetVisibleRect(c.Handle) ?? _os.GetRect(c.Handle)) : _os.GetRect(c.Handle);
-        var desktop = Monitors.Count > 0 ? Monitors.Select(m => m.Bounds).Aggregate(Rectangle.Union) : target;
-        target.Intersect(desktop);
-        if (target.Width <= 0 || target.Height <= 0) return ClientVisibility.Behind;
-
-        // Windows owned by any EVE process never count (extra windows of a client, other clients), nor
-        // LandMark's own (combat borders and cycle bubbles sit over clients on every system).
-        // The platform already leaves out always-on-top windows (overlays, often invisible, like
-        // display-utility snap zones, that no normal window can be raised above), click-through and
-        // nearly see-through windows, and windows on other desktops or Spaces.
-        var evePids = new HashSet<uint>(_clients.Values.Select(x => x.Pid));
-        uint self = (uint)Environment.ProcessId;
-        var covers = new List<(nint Hwnd, Rectangle Rect)>();
-        foreach (var w in _os.WindowsAbove(c.Handle))
-        {
-            if (_clients.ContainsKey(w.Handle) || evePids.Contains(w.ProcessId) || w.ProcessId == self) continue;
-            var r = w.Rect;
-            r.Intersect(target);
-            if (r.Width > 0 && r.Height > 0) covers.Add((w.Handle, r));
-        }
-        if (covers.Count == 0) return Report(c, ClientVisibility.InFront, null);
-
-        // Sample a grid of points to measure how much of the client is covered.
-        const int cols = 32, rows = 18;
-        int covered = 0;
-        for (int i = 0; i < cols; i++)
-        {
-            for (int j = 0; j < rows; j++)
-            {
-                var p = new Point(target.X + (int)((i + 0.5) * target.Width / cols), target.Y + (int)((j + 0.5) * target.Height / rows));
-                if (covers.Any(r => r.Rect.Contains(p))) covered++;
-            }
-        }
-        return covered <= cols * rows * 0.2
-            ? Report(c, ClientVisibility.InFront, null)
-            : Report(c, ClientVisibility.Behind, (covers, 100.0 * covered / (cols * rows)));
-    }
-
-    /// <summary>Records a client's visibility, and logs which windows cover it when it first counts as behind.</summary>
-    private ClientVisibility Report(TrackedClient c, ClientVisibility v, (List<(nint Hwnd, Rectangle Rect)> Covers, double Percent)? why)
-    {
-        if (v == ClientVisibility.Behind && c.LastVisibility != ClientVisibility.Behind && why is { } w)
-        {
-            var details = w.Covers.Select(x => $"{_os.Describe(x.Hwnd)} rect={x.Rect}");
-            Log.Write($"{c.Character ?? "A client"} counts as behind other windows ({w.Percent:0}% covered) by: {string.Join("; ", details)}");
-        }
-        c.LastVisibility = v;
-        return v;
-    }
-
-    public ClientSummary SummarizeClients()
-    {
-        int front = 0, behind = 0, minimized = 0;
-        foreach (var c in _clients.Values)
-        {
-            if (!_os.Exists(c.Handle) || !FollowsShowAll(c)) continue;
-            switch (GetVisibility(c))
-            {
-                case ClientVisibility.InFront: front++; break;
-                case ClientVisibility.Behind: behind++; break;
-                default: minimized++; break;
-            }
-        }
-        return new ClientSummary(front, behind, minimized);
-    }
-
-    /// <summary>Hide All: minimizes every included EVE client (on macOS, Fixed Window clients are hidden instead).</summary>
-    public string MinimizeAll()
-    {
-        int n = 0;
-        foreach (var c in _clients.Values.ToList())
-        {
-            if (!_os.Exists(c.Handle) || _os.IsMinimized(c.Handle) || !FollowsShowAll(c)) continue;
-            _os.Minimize(c.Handle, ResolveMode(c));
-            c.Minimized = true;
-            n++;
-        }
-        var message = n == 0 ? "All clients were already hidden." : $"{n} client{Plural(n)} hidden.";
-        message += SkippedNote();
-        Status?.Invoke(message, false);
-        return message;
-    }
-
-    /// <summary>
-    /// Restores minimized clients to where they were and brings every client to the front, including
-    /// ones that were only behind other windows. Doesn't take focus. A client that was in exclusive
-    /// Fullscreen (or whose mode is unknown) isn't forced to restore.
-    /// </summary>
-    public string RestoreAll()
-    {
-        int restored = 0, skipped = 0;
-        foreach (var c in _clients.Values.ToList())
-        {
-            if (!_os.Exists(c.Handle) || !_os.IsMinimized(c.Handle) || !FollowsShowAll(c)) continue;
-            if (ResolveMode(c) is ClientMode.Windowed or ClientMode.FixedWindow)
-            {
-                _os.Restore(c.Handle);
-                restored++;
-            }
-            else
-            {
-                skipped++;
-            }
-        }
-
-        // Give restores a moment (and the restore guard its chance), then raise everything.
-        Delay(restored > 0 ? 450 : 1, () => BringAllToFront(stackOneInFront: false));
-
-        int total = _clients.Values.Count(c => _os.Exists(c.Handle) && FollowsShowAll(c)) - skipped;
-        var message = $"{total} client{Plural(total)} brought to the front";
-        message += restored > 0 ? $", {restored} restored from minimized." : ".";
-        if (skipped > 0)
-            message += $" {skipped} minimized client{Plural(skipped)} in Fullscreen (or with an unknown mode) {(skipped == 1 ? "was" : "were")} left minimized.";
-        message += SkippedNote();
-        Status?.Invoke(message, false);
-        return message;
-    }
-
-    /// <summary>The clients BringAllToFront raises: included, visible, and not in exclusive Fullscreen.</summary>
-    private IEnumerable<TrackedClient> RaisableClients() =>
-        _clients.Values.ToList().Where(c => _os.Exists(c.Handle) && !_os.IsMinimized(c.Handle) && FollowsShowAll(c)
-                                            && ResolveMode(c) != ClientMode.Fullscreen);
-
-    /// <summary>
-    /// Raises every included, visible client above other windows without activating it. In a stack the
-    /// client meant to be in front is raised last: number 1 (the first running one) after applying a layout,
-    /// otherwise the one already in front, so Show All doesn't reshuffle a stack.
-    /// </summary>
-    private void BringAllToFront(bool stackOneInFront)
-    {
-        foreach (var c in RaisableClients().OrderBy(c => RaiseRank(c, stackOneInFront)).ToList()) _os.Raise(c.Handle);
-        if (stackOneInFront) ResetStackFronts();
-        Changed?.Invoke();
-    }
-
-    /// <summary>
-    /// After applying a layout: gives focus to the raised client on the primary display. With several
-    /// there, picks in reading order: topmost first, and among top edges within a few pixels, leftmost.
-    /// With none there, focus stays where it was. Skipped clients never get focus.
-    /// </summary>
-    private void FocusPrimaryClient()
-    {
-        if (PickFocusClient() is not { } c) return;
-        if (!_os.Focus(c.Handle)) Log.Write($"Couldn't give {c.Character ?? "a client"} focus after applying a layout.");
-    }
-
-    private TrackedClient? PickFocusClient()
-    {
-        if (Primary is not { } primary) return null;
-        var onPrimary = RaisableClients()
-            .OrderBy(c => c.Character is { } n ? Math.Max(0, StackIndex(ActiveLayout, n)) : 0)
-            .Select(c => (Client: c, Rect: VisibleRect(c.Handle, ResolveMode(c))))
-            .Where(x => !x.Rect.IsEmpty && primary.Bounds.Contains(Center(x.Rect)))
-            .ToList();
-        return PickReadingOrder(onPrimary.Select(x => (x.Client, x.Rect)));
-    }
-
-    /// <summary>The top-left item in English reading order: lowest top edge (within <paramref name="tolerance"/> px), then lowest left edge.</summary>
-    public static T? PickReadingOrder<T>(IEnumerable<(T Item, Rectangle Rect)> items, int tolerance = 4) where T : class
-    {
-        var list = items.ToList();
-        if (list.Count == 0) return null;
-        int top = list.Min(x => x.Rect.Top);
-        return list.Where(x => x.Rect.Top <= top + tolerance).OrderBy(x => x.Rect.Left).ThenBy(x => x.Rect.Top).First().Item;
-    }
-
-    private string SkippedNote()
-    {
-        var skipped = _clients.Values.Where(c => _os.Exists(c.Handle) && !FollowsShowAll(c)).Select(c => c.Character!).ToList();
-        return skipped.Count == 0 ? "" : $" Skipped: {string.Join(", ", skipped)}.";
-    }
-
-    /// <summary>Running clients, for the Close clients window: window handle and character name.</summary>
-    public IReadOnlyList<(nint Handle, string Name)> RunningClients() =>
-        _clients.Values
-            .Where(c => _os.Exists(c.Handle))
-            .OrderBy(c => c.Character ?? "~", StringComparer.OrdinalIgnoreCase)
-            .Select(c => (c.Handle, c.Character ?? "EVE (not logged in)"))
-            .ToList();
-
-    /// <summary>
-    /// Asks clients to close, the same as clicking each window's X (never force-closed). About 10 seconds
-    /// later, any still open are reported, for example when EVE is waiting at a quit prompt.
-    /// </summary>
-    public string CloseClients(IReadOnlyList<(nint Handle, string Name)> clients)
-    {
-        int n = 0;
-        foreach (var (handle, _) in clients)
-        {
-            if (!_os.Exists(handle)) continue;
-            _os.RequestClose(handle);
-            n++;
-        }
-        Delay(10_000, () =>
-        {
-            var still = clients.Where(x => _os.Exists(x.Handle)).Select(x => x.Name).ToList();
-            if (still.Count > 0)
-                Status?.Invoke($"{string.Join(", ", still)} {(still.Count == 1 ? "is" : "are")} still open. EVE may be waiting at a quit prompt.", true);
-        });
-        var message = $"Asked {n} client{Plural(n)} to close.";
-        Status?.Invoke(message, false);
-        return message;
-    }
-
-    /// <summary>Minimizes everything when all clients are in front; otherwise restores and raises them all.</summary>
-    public string ToggleClients() => SummarizeClients().State == "active" ? MinimizeAll() : RestoreAll();
 
     // ───────────────────────────── Display changes ─────────────────────────────
 

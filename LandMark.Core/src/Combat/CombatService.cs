@@ -113,12 +113,15 @@ public sealed class CombatService : IDisposable
         if (enabled)
         {
             var jumpsBefore = string.Join("|", _jumps.Select(kv => $"{kv.Key}>{kv.Value.To}"));
-            foreach (var (character, line) in _reader.ReadNew())
+            var read = _reader.ReadNew()
+                .Select(r => (r.Character, Event: GameLogParser.Parse(r.Line)))
+                .Where(r => r.Event != null).Select(r => (r.Character, Event: r.Event!)).ToList();
+            _tracker.Learn(read.Select(r => r.Event), now);
+            foreach (var (character, ev) in read)
             {
-                if (GameLogParser.Parse(line) is not { } ev) continue;
-                _tracker.Add(character, ev, now);
+                if (_tracker.Add(character, ev, now) is not { } seen) continue;
                 if (ev.Kind == LogEventKind.Jump && ev.To != null && Settings.StackJumps)
-                    _jumps[character] = new JumpNote(ev.From, ev.To, now + TimeSpan.FromSeconds(Settings.StackJumpSeconds));
+                    _jumps[character] = new JumpNote(ev.From, ev.To, seen + TimeSpan.FromSeconds(Settings.StackJumpSeconds));
             }
 
             // The client you're in uses each effect's Focused time; bringing it forward also counts as seeing its system change.

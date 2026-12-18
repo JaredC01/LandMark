@@ -144,7 +144,7 @@ You need:
 
 - [Git](https://git-scm.com/download/win) (or download the repository as a ZIP from GitHub's **Code** button)
 - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (Windows **x64** installer under **SDK**)
-- [Inno Setup 6](https://jrsoftware.org/isinfo.php), only to make the installer
+- [Inno Setup 6](https://jrsoftware.org/isinfo.php), required for the default installer build
 
 Then, in a terminal:
 
@@ -154,7 +154,7 @@ cd LandMark
 .\build.bat
 ```
 
-`build.bat` publishes a standalone `LandMark-<version>.exe` (it runs without .NET installed) and, if Inno Setup is installed, `LandMark-<version>-setup.exe`. The first build downloads packages from nuget.org, so it needs an internet connection.
+`build.bat` publishes a standalone `LandMark-<version>.exe` (it runs without .NET installed) and `LandMark-<version>-setup.exe`. Use `build.bat portable` for the standalone executable alone without Inno Setup. The first build downloads packages from nuget.org, so it needs an internet connection.
 
 When it's done, the files are in **`output\windows`** inside the `LandMark` folder.
 
