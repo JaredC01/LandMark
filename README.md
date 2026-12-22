@@ -18,7 +18,7 @@ LandMark is built first for multiboxers who spread their clients across **two or
 - **Stacks** – Put several characters on the same spot and switch between them with the **Cycle Stacked Clients** hotkey, in the order you choose. A bubble shows who you just switched to, and clients behind it show a bubble when they change systems (on by default, with a setting to turn it off).
 - **Nicknames** – Give each character a nickname ("Scout", "Logi") to show in your layouts, in stack tags and alerts, and in the tray, for example while recording without showing character names.
 - **Show All / Hide All** – Bring every client to the front or tuck them all away, with per-layout choices for who's included.
-- **Client audio** (optional) – Hear each client on its own side, set automatically by the monitor it's on or by hand per character (left, center or right). Shift a character's pitch so you can tell by ear which client is taking fire or warping, mute one, or make background clients quieter.
+- **Client audio** (optional) – Set each client's balance (left ear, both or right) and pitch by the monitor it's on, per character, or per character in each layout, so you can tell by ear which client is taking fire or warping. Mute a character, or make background clients quieter or silent.
 - **Combat alerts** (optional) – A colored border lights up around a client when that character is under attack: damage, warp scrams, warp disruption, ECM jams, and energy neutralizers and nosferatu (neuts / nos) each have their own color and edge, so you know which client needs you without switching to it. Each effect has its own times for the client you're in and for the others.
 - **Macro Deck 3 and the command line** – Apply layouts, show or hide clients, cycle stacks and more from a [Macro Deck 3](https://github.com/Macro-Deck-App/Macro-Deck) button deck, or from your own shortcuts and scripts with the [command line](#command-line). The [LandMark Macro Deck plugin](https://github.com/JaredC01/LandMark-Macro-Deck-Plugin) is a separate download.
 
@@ -63,6 +63,8 @@ Get the latest release from the [Releases](https://github.com/JaredC01/LandMark/
 **Needs:** Windows 11 (64-bit). Client audio also needs [VB-Cable](https://vb-audio.com/Cable/), a free virtual audio cable (Settings links to it).
 
 Run `LandMark-<version>-setup.exe`. It installs for your account only, with no administrator prompt. The installer isn't code-signed, so Windows may say "Windows protected your PC": choose **More info**, then **Run anyway**.
+
+Prefer no installer? `LandMark-<version>-windows-x64.zip` holds the same LandMark: unzip it anywhere and run `LandMark.exe`. Keep `SoundTouchDLL_x64.dll` beside it (it changes pitch for client audio).
 
 Why VB-Cable: Windows lets LandMark capture each EVE client's sound, but not stop the client playing it on your speakers at the same time, so you'd hear everything twice. LandMark sends EVE's output to VB-Cable, a device nobody listens to, and plays its own mix on your real speakers. Turning client audio off puts EVE back on your normal output.
 
@@ -154,7 +156,7 @@ cd LandMark
 .\build.bat
 ```
 
-`build.bat` publishes a standalone `LandMark-<version>.exe` (it runs without .NET installed) and `LandMark-<version>-setup.exe`. Use `build.bat portable` for the standalone executable alone without Inno Setup. The first build downloads packages from nuget.org, so it needs an internet connection.
+`build.bat` publishes a standalone `LandMark.exe` (it runs without .NET installed), packs it with SoundTouch's library and license into `LandMark-<version>-windows-x64.zip`, and builds `LandMark-<version>-setup.exe`. Use `build.bat portable` for the zip alone without Inno Setup. The first build downloads packages from nuget.org, so it needs an internet connection.
 
 When it's done, the files are in **`output\windows`** inside the `LandMark` folder.
 
@@ -214,5 +216,7 @@ Windows, macOS and Linux share one C# / [Avalonia](https://avaloniaui.net/) app,
 ## License
 
 [MIT](LICENSE). Created by JaredC01 with tokens of help from Claude Code.
+
+Client audio's pitch uses [SoundTouch](https://www.surina.net/soundtouch/) by Olli Parviainen, under the [GNU LGPL 2.1](native/soundtouch/COPYING.TXT). It ships as a separate library beside LandMark that you can replace with your own build. Its complete source is in [native/soundtouch](native/soundtouch/README.md) (and attached to every release), with how each file was built.
 
 EVE Online and the EVE logo are the registered trademarks of Fenris Creations ehf. (formerly CCP hf.). All rights are reserved worldwide. LandMark isn't affiliated with or endorsed by Fenris Creations. All other trademarks are the property of their respective owners.

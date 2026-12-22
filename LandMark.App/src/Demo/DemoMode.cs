@@ -15,12 +15,18 @@ namespace LandMark.Demo;
 internal static class DemoMode
 {
     public static bool Active { get; private set; }
+    /// <summary>Light or Dark from --demo-appearance=…, for test scripts; System otherwise.</summary>
+    public static AppearanceMode Appearance { get; private set; } = AppearanceMode.System;
 
     /// <summary>Turns demo mode on if the arguments ask for it. Call before anything reads settings or the pipe.</summary>
     public static bool Start(string[] args)
     {
         if (!args.Any(a => a.Equals("--demo", StringComparison.OrdinalIgnoreCase))) return false;
         Active = true;
+        var look = args.FirstOrDefault(a => a.StartsWith("--demo-appearance=", StringComparison.OrdinalIgnoreCase));
+        var wanted = look?[(look.IndexOf('=') + 1)..];
+        if (wanted != null && !int.TryParse(wanted, out _) && Enum.TryParse<AppearanceMode>(wanted, true, out var mode) && Enum.IsDefined(mode))
+            Appearance = mode;
         var folder = Path.Combine(Path.GetTempPath(), "LandMark-Debug-Demo");
         Directory.CreateDirectory(folder);
         SettingsStore.UseFolder(folder);

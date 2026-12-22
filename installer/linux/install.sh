@@ -90,10 +90,13 @@ fi
 
 # ───────────────────────────── Install or update ─────────────────────────────
 
-if ! [ -f "$HERE/LandMark" ]; then
-  echo "LandMark isn't next to this script. Run install.sh from the folder you unpacked."
-  exit 1
-fi
+# Check the whole package before closing or replacing anything: LandMark, SoundTouch (pitch, LGPL 2.1) and its license.
+for f in LandMark libSoundTouchDLL.so licenses/SoundTouch-COPYING.txt licenses/SoundTouch-README.md; do
+  if ! [ -f "$HERE/$f" ]; then
+    echo "$f isn't next to this script. Run install.sh from the folder you unpacked, with every file in it."
+    exit 1
+  fi
+done
 if [ "$(uname -m)" != x86_64 ]; then
   echo "This LandMark build is for 64-bit Intel / AMD (x86_64); this computer is $(uname -m)."
   exit 1
@@ -120,6 +123,10 @@ mkdir -p "$DEST" "$BIN" "$DATA/applications"
 install -m 755 "$HERE/LandMark" "$DEST/LandMark"
 install -m 755 "$HERE/install.sh" "$DEST/install.sh"
 for f in README.md CHANGELOG.md; do [ -f "$HERE/$f" ] && install -m 644 "$HERE/$f" "$DEST/$f"; done
+# SoundTouch (pitch for client audio, LGPL 2.1): a separate library beside LandMark, with its license.
+install -m 644 "$HERE/libSoundTouchDLL.so" "$DEST/libSoundTouchDLL.so"
+mkdir -p "$DEST/licenses"
+for f in SoundTouch-COPYING.txt SoundTouch-README.md; do install -m 644 "$HERE/licenses/$f" "$DEST/licenses/$f"; done
 for s in $ICON_SIZES; do
   if [ -f "$HERE/icons/LandMark-$s.png" ]; then
     mkdir -p "$DATA/icons/hicolor/${s}x${s}/apps"

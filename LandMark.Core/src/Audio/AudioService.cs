@@ -164,7 +164,6 @@ public sealed class AudioService : IDisposable
         }
         _captures.Clear();
         _failedCaptures.Clear();
-        _sides.Clear();
         _mixer.Clear();
         CloseOutput();
         ResetOutputState();
@@ -343,36 +342,90 @@ public sealed class AudioService : IDisposable
         return c != null && c.Pid == FocusedPid;
     }
 
-    /// <summary>The side a character is heard on now (from its monitor, its own setting, or center).</summary>
-    public AudioSide EffectiveSide(string name) => _store.Settings.AudioSideMode switch
+    /// <summary>The balance a character is heard with now: from its monitor, the character, the active layout, or both ears.</summary>
+    public AudioSide EffectiveSide(string name) => _store.Settings.BalanceMode switch
     {
-        AudioSideMode.Off => AudioSide.Center,
-        AudioSideMode.Manual => For(name).Side,
-        _ => SideByMonitor(name),
+        AudioMode.ByMonitor => MonitorOf(name) is { } m ? SideOf(m) : AudioSide.Center,
+        AudioMode.PerCharacter => For(name).Side,
+        AudioMode.PerLayout => LayoutSide(_engine.ActiveLayout, name),
+        _ => AudioSide.Center,
     };
 
+    /// <summary>The pitch a character is heard at now, in semitones: from its monitor, the character, the active layout, or 0.</summary>
+    public int EffectivePitch(string name) => _store.Settings.PitchMode switch
+    {
+        AudioMode.ByMonitor => MonitorOf(name) is { } m ? MonitorPitch(m.Id) : 0,
+        AudioMode.PerCharacter => For(name).Pitch,
+        AudioMode.PerLayout => LayoutPitch(_engine.ActiveLayout, name),
+        _ => 0,
+    };
+
+    /// <summary>A character's Per Layout balance in a layout; a character with none there uses its Per Character balance.</summary>
+    public AudioSide LayoutSide(Layout layout, string name) =>
+        layout.Balance.TryGetValue(name, out var side) ? side : For(name).Side;
+
+    /// <summary>A character's Per Layout pitch in a layout; a character with none there uses its Per Character pitch.</summary>
+    public int LayoutPitch(Layout layout, string name) =>
+        layout.Pitch.TryGetValue(name, out var pitch) ? pitch : For(name).Pitch;
+
+    public void SetLayoutSide(Layout layout, string name, AudioSide side)
+    {
+        layout.Balance[name] = side;
+        Apply();
+    }
+
+    public void SetLayoutPitch(Layout layout, string name, int pitch)
+    {
+        layout.Pitch[name] = Math.Clamp(pitch, -12, 12);
+        Apply();
+    }
+
+    /// <summary>A monitor's pitch for By Monitor (the same in every layout; kept while the monitor is disconnected).</summary>
+    public int MonitorPitch(string monitorId) =>
+        _store.Settings.Monitors.FirstOrDefault(m => m.Id == monitorId)?.Pitch ?? 0;
+
+    public void SetMonitorPitch(string monitorId, int pitch)
+    {
+        if (_store.Settings.Monitors.FirstOrDefault(m => m.Id == monitorId) is not { } known)
+        {
+            // Not remembered yet (it's settling): keep its pitch anyway; the settle fills in the rest.
+            known = new KnownMonitor { Id = monitorId, TaskbarDefault = true };
+            _store.Settings.Monitors.Add(known);
+        }
+        known.Pitch = Math.Clamp(pitch, -12, 12);
+        Apply();
+    }
+
     /// <summary>
-    /// By monitor: where the client's window is now (its last position, so moving a window moves its sound;
-    /// its spot in the active layout if it hasn't been seen yet). Displays are grouped into columns by
-    /// left-to-right position: the leftmost column is Left, the rightmost Right, any between Center, and a
-    /// single column Center. Stacked displays share a column. (The first version compared against the
-    /// primary display, which made a leftmost primary Center: found on a Mac, 2026-11-09.)
+    /// By Monitor: the monitor the client's window is on now (its last position, so moving a window moves its
+    /// sound; its spot's monitor in the active layout if it hasn't been seen yet).
     /// </summary>
-    private AudioSide SideByMonitor(string name)
+    private MonitorInfo? MonitorOf(string name)
     {
         var monitors = _engine.Monitors;
-        if (monitors.Count == 0) return AudioSide.Center;
+        if (monitors.Count == 0) return null;
         Rectangle? where = null;
-        if (_engine.ClientFor(name) is { } c && !c.LastNormalRect.IsEmpty) where = c.LastNormalRect;
+        // LastShownRect: where it was last seen up, or for a client minimized since LandMark started, where it restores.
+        if (_engine.ClientFor(name) is { } c && _engine.LastShownRect(c.Handle) is { IsEmpty: false } shown) where = shown;
         else if (_engine.SpotFor(name) is { } spot && _engine.MonitorById(spot.MonitorId) is { } mon) where = mon.Bounds;
-        if (where is not { } r) return AudioSide.Center;
-
+        if (where is not { } r) return null;
         var centre = new Point(r.Left + r.Width / 2, r.Top + r.Height / 2);
-        var home = monitors.FirstOrDefault(m => m.Bounds.Contains(centre))
-                   ?? monitors.OrderBy(m => Distance(m.Bounds, centre)).First();
-        var columns = Columns(monitors.Select(m => m.Bounds).ToList());
+        return monitors.FirstOrDefault(m => m.Bounds.Contains(centre))
+               ?? monitors.OrderBy(m => Distance(m.Bounds, centre)).First();
+    }
+
+    /// <summary>
+    /// A monitor's ear for By Monitor. Displays are grouped into columns by left-to-right position: the
+    /// leftmost column is Left, the rightmost Right, any between both ears (Center), and a single column
+    /// Center. Stacked displays share a column. (The first version compared against the primary display,
+    /// which made a leftmost primary Center: found on a Mac, 2026-11-09.)
+    /// </summary>
+    public AudioSide SideOf(MonitorInfo monitor)
+    {
+        var columns = Columns(_engine.Monitors.Select(m => m.Bounds).ToList());
         if (columns.Count <= 1) return AudioSide.Center;
-        int col = columns.FindIndex(cl => cl.Left <= home.Bounds.Left + home.Bounds.Width / 2 && home.Bounds.Left + home.Bounds.Width / 2 < cl.Right);
+        int middle = monitor.Bounds.Left + monitor.Bounds.Width / 2;
+        int col = columns.FindIndex(cl => cl.Left <= middle && middle < cl.Right);
         if (col == 0) return AudioSide.Left;
         if (col == columns.Count - 1) return AudioSide.Right;
         return AudioSide.Center;
@@ -452,7 +505,7 @@ public sealed class AudioService : IDisposable
             FocusedPid = focused;
             changed |= SyncClients();
             if (++_ticks % 20 == 0) changed |= CheckRouting();
-            changed |= UpdateMix(); // a side changed (By monitor: a window moved to another display)
+            UpdateMix(); // By Monitor: a window that moved to another display takes that display's balance and pitch
             if (changed) Changed?.Invoke();
         }
         catch (Exception ex) { Log.Write(ex); }
@@ -494,7 +547,6 @@ public sealed class AudioService : IDisposable
                 _audio.Unroute(pid);
                 _failedCaptures.Add(pid);
             }
-            _sides.Remove(pid);
             try { _captures[pid].Dispose(); } catch (Exception ex) { Log.Write(ex); }
             _captures.Remove(pid);
             _mixer.Remove(pid);
@@ -516,26 +568,29 @@ public sealed class AudioService : IDisposable
         return true;
     }
 
-    private readonly Dictionary<uint, AudioSide> _sides = new();
-
-    /// <summary>Applies gains, sides and pitches. True if a client's side changed since last time.</summary>
-    private bool UpdateMix()
+    /// <summary>
+    /// Applies gains, balances and pitches. Nothing on screen shows a client's effective balance or pitch (the
+    /// list, Settings › Characters and the monitor preview show what's set), so a change here doesn't refresh
+    /// the window.
+    /// </summary>
+    private void UpdateMix()
     {
-        bool sideChanged = false;
         var s = _store.Settings;
-        float background = !s.AudioQuieter ? 1f : s.AudioMuteBackground ? 0f : (float)Math.Pow(10, s.AudioQuieterDb / 20);
+        float background = s.BackgroundAudio switch
+        {
+            BackgroundAudio.Muted => 0f,
+            BackgroundAudio.Quieter => (float)Math.Pow(10, s.AudioQuieterDb / 20),
+            _ => 1f,
+        };
         foreach (var c in _engine.Clients)
         {
             if (!_captures.ContainsKey(c.Pid)) continue;
             var name = c.Character;
-            var a = name == null ? null : For(name);
             float gain = c.Pid == FocusedPid ? 1f : background;
-            if (a?.Mute == true) gain = 0;
-            var side = name == null ? AudioSide.Center : EffectiveSide(name);
-            if (!_sides.TryGetValue(c.Pid, out var was) || was != side) { _sides[c.Pid] = side; sideChanged = true; }
-            _mixer.Set(c.Pid, gain, side, a?.Pitch ?? 0);
+            if (name != null && For(name).Mute) gain = 0;
+            if (name == null) _mixer.Set(c.Pid, gain, AudioSide.Center, 0);
+            else _mixer.Set(c.Pid, gain, EffectiveSide(name), EffectivePitch(name));
         }
-        return sideChanged;
     }
 
     public void Dispose()

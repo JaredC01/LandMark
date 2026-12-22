@@ -21,7 +21,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Client audio mixing and pitch shifting (pure managed code, every OS). Keep in step with NAudio.Wasapi on Windows. -->
+    <InternalsVisibleTo Include="Checks" />
+    <!-- Audio format. Keep in step with NAudio.Wasapi on Windows. -->
     <PackageReference Include="NAudio.Core" Version="2.4.0" />
   </ItemGroup>
 

@@ -39,7 +39,9 @@ NAME=LandMark-$VERSION-$RID
 echo "Building for Linux: version $VERSION ($RID)"
 OUT=../output/linux
 # Never leave an older package of this version where a failed build could be mistaken for it.
-rm -f "$OUT/$NAME.tar.gz"
+rm -f "$OUT/$NAME.build.txt" "$OUT/$NAME.tar.gz"
+# The source this build comes from, for the build record (before anything is built).
+SOURCE=$(python3 build-record.py source ..)
 
 PUBLISH=publish/$RID
 rm -rf "${PUBLISH:?}"
@@ -53,6 +55,15 @@ trap 'rm -rf "$TMP"; [ -z "$PARTIAL" ] || rm -f "$PARTIAL"' EXIT
 STAGE=$TMP/$NAME
 mkdir -p "$STAGE/icons"
 install -m 755 "$PUBLISH/LandMark" "$STAGE/LandMark"
+# SoundTouch (pitch for client audio, LGPL 2.1) stays a separate, replaceable library beside LandMark.
+if [ ! -f "$PUBLISH/libSoundTouchDLL.so" ]; then
+  echo "libSoundTouchDLL.so is missing from the build (see native/soundtouch)." >&2
+  exit 1
+fi
+install -m 644 "$PUBLISH/libSoundTouchDLL.so" "$STAGE/libSoundTouchDLL.so"
+mkdir -p "$STAGE/licenses"
+install -m 644 ../native/soundtouch/COPYING.TXT "$STAGE/licenses/SoundTouch-COPYING.txt"
+install -m 644 ../native/soundtouch/README.md "$STAGE/licenses/SoundTouch-README.md"
 install -m 755 ../installer/linux/install.sh "$STAGE/install.sh"
 for doc in README.md CHANGELOG.md; do
   if [ -f "../release-docs/$doc" ]; then install -m 644 "../release-docs/$doc" "$STAGE/$doc"; fi
@@ -88,5 +99,9 @@ else
   tar -czf "$PARTIAL" -C "$TMP" "$NAME"
 fi
 mv -f "$PARTIAL" "$OUT/$NAME.tar.gz"
+# The build record ties the package to its source, for a release check. Written last, like the package.
+printf 'source %s\npackage %s %s\n' "$SOURCE" "$(python3 build-record.py sha "$OUT/$NAME.tar.gz")" "$NAME.tar.gz" \
+  > "$OUT/.$NAME.build.txt.partial"
+mv -f "$OUT/.$NAME.build.txt.partial" "$OUT/$NAME.build.txt"
 OUT=$(cd "$OUT" && pwd)
 echo "Linux package: $OUT/$NAME.tar.gz"

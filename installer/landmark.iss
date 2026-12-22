@@ -10,6 +10,9 @@
 #ifndef SourceExe
   #define SourceExe "..\publish\LandMark.exe"
 #endif
+#ifndef SourceDir
+  #define SourceDir "..\publish"
+#endif
 #ifndef OutputDir
   #define OutputDir "..\dist"
 #endif
@@ -56,6 +59,10 @@ Name: "startup"; Description: "Start LandMark when Windows starts"; GroupDescrip
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "LandMark.exe"; Flags: ignoreversion
+; SoundTouch (pitch for client audio, LGPL 2.1) stays a separate, replaceable file beside LandMark.exe.
+Source: "{#SourceDir}\SoundTouchDLL_x64.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\native\soundtouch\COPYING.TXT"; DestDir: "{app}\licenses"; DestName: "SoundTouch-COPYING.txt"; Flags: ignoreversion
+Source: "..\native\soundtouch\README.md"; DestDir: "{app}\licenses"; DestName: "SoundTouch-README.md"; Flags: ignoreversion
 ; The full user guide, installed as README.md, and the changelog. Neither is in the public repository (they live in
 ; the maintainer's working folder). tools/release.py copies them into release-docs\ when it stages a release, so a
 ; build from the public repository alone skips them.

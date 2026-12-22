@@ -43,13 +43,15 @@ echo Version %APPVER%
 echo.
 
 if /i "%~1"=="small" (
-    if exist "%OUT%\LandMark-%APPVER%-small.exe" del /f /q "%OUT%\LandMark-%APPVER%-small.exe"
-    if exist "%OUT%\LandMark-%APPVER%-small.exe" goto :failed
+    for %%f in ("%OUT%\LandMark-%APPVER%-small.zip" "%OUT%\LandMark-%APPVER%-small.exe") do (
+        if exist "%%~f" del /f /q "%%~f"
+        if exist "%%~f" goto :failed
+    )
     goto :small
 )
 
 rem Never leave an older build of this version beside a new one: a failed step leaves no file to mistake for it.
-for %%f in ("%OUT%\LandMark-%APPVER%-setup.exe" "%OUT%\LandMark-%APPVER%.exe") do (
+for %%f in ("%OUT%\LandMark-%APPVER%-setup.exe" "%OUT%\LandMark-%APPVER%-windows-x64.zip" "%OUT%\LandMark-%APPVER%.exe") do (
     if exist "%%~f" del /f /q "%%~f"
     if exist "%%~f" goto :failed
 )
@@ -58,6 +60,9 @@ echo Building a standalone LandMark.exe that runs without .NET installed...
 dotnet publish "%PROJ%" -f %TFM% -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o "%STAGE%"
 if errorlevel 1 goto :failed
 if not exist "%STAGE%\LandMark.exe" goto :failed
+rem SoundTouch (pitch, LGPL) stays a separate file beside LandMark.exe so it can be replaced.
+if not exist "%STAGE%\SoundTouchDLL_x64.dll" goto :failed
+set "ZIPNAME=LandMark-%APPVER%-windows-x64"
 goto :installer
 
 :small
@@ -65,21 +70,21 @@ echo Building a small LandMark.exe (needs the .NET 10 Desktop Runtime on each PC
 dotnet publish "%PROJ%" -f %TFM% -c Release -r win-x64 --self-contained false -p:DebugType=None -p:DebugSymbols=false -p:PublishSingleFile=true -o "%STAGE%"
 if errorlevel 1 goto :failed
 if not exist "%STAGE%\LandMark.exe" goto :failed
-if not exist "%OUT%" mkdir "%OUT%"
-set "DEST=%OUT%\LandMark-%APPVER%-small.exe"
-copy /y "%STAGE%\LandMark.exe" "%DEST%" >nul
-if errorlevel 1 goto :badcopy
-fc /b "%STAGE%\LandMark.exe" "%DEST%" >nul
+if not exist "%STAGE%\SoundTouchDLL_x64.dll" goto :failed
+set "ZIPNAME=LandMark-%APPVER%-small"
+call :makezip
+if errorlevel 1 goto :failed
+call :publish "%ZIPNAME%.zip"
 if errorlevel 1 goto :badcopy
 echo.
-echo Done: %OUT%\LandMark-%APPVER%-small.exe
+echo Done: %OUT%\%ZIPNAME%.zip
 echo (The installer is only made for the standalone build.)
 echo.
 pause
 exit /b 0
 
 :installer
-if /i "%~1"=="portable" goto :copyportable
+if /i "%~1"=="portable" goto :portable
 
 rem Find Inno Setup 6's compiler.
 set "ISCC="
@@ -89,39 +94,66 @@ if not defined ISCC if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%P
 if not defined ISCC if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
 
 if not defined ISCC (
-  echo Inno Setup 6 is required. Use build.bat portable for the executable alone.
+  echo Inno Setup 6 is required. Use build.bat portable for the portable zip alone.
   goto :failed
 )
 
 echo Building the installer...
-"%ISCC%" /Q "/DAppVersion=%APPVER%" "/DFileVersion=%FILEVER%" "/DSourceExe=%STAGE%\LandMark.exe" "/DOutputDir=%STAGE%" installer\landmark.iss
+"%ISCC%" /Q "/DAppVersion=%APPVER%" "/DFileVersion=%FILEVER%" "/DSourceExe=%STAGE%\LandMark.exe" "/DSourceDir=%STAGE%" "/DOutputDir=%STAGE%" installer\landmark.iss
 if errorlevel 1 goto :failed
 if not exist "%STAGE%\LandMark-%APPVER%-setup.exe" goto :failed
-if not exist "%OUT%" mkdir "%OUT%"
-set "DEST=%OUT%\LandMark-%APPVER%-setup.exe"
-copy /y "%STAGE%\LandMark-%APPVER%-setup.exe" "%DEST%" >nul
+rem Build the whole set in the stage folder first; copy it to the output folder only once all of it exists.
+call :makezip
+if errorlevel 1 goto :failed
+call :publish "LandMark-%APPVER%-setup.exe"
 if errorlevel 1 goto :badcopy
-fc /b "%STAGE%\LandMark-%APPVER%-setup.exe" "%DEST%" >nul
+call :publish "%ZIPNAME%.zip"
 if errorlevel 1 goto :badcopy
-
-:copyportable
-if not exist "%OUT%" mkdir "%OUT%"
-set "DEST=%OUT%\LandMark-%APPVER%.exe"
-copy /y "%STAGE%\LandMark.exe" "%DEST%" >nul
-if errorlevel 1 goto :badcopy
-fc /b "%STAGE%\LandMark.exe" "%DEST%" >nul
-if errorlevel 1 goto :badcopy
-if /i "%~1"=="portable" exit /b 0
 echo.
 echo Done.
 echo.
 echo     Installer: %OUT%\LandMark-%APPVER%-setup.exe
-echo     App only:  %OUT%\LandMark-%APPVER%.exe
+echo     Portable:  %OUT%\%ZIPNAME%.zip
 echo.
 echo Windows may warn before running the installer the first time, because it isn't code-signed.
 echo Choose "More info", then "Run anyway".
 echo.
 pause
+exit /b 0
+
+:portable
+call :makezip
+if errorlevel 1 goto :failed
+call :publish "%ZIPNAME%.zip"
+if errorlevel 1 goto :badcopy
+exit /b 0
+
+:makezip
+rem One folder with LandMark.exe, SoundTouch beside it and SoundTouch's license, zipped in the stage folder.
+set "ZIPDIR=%STAGE%\zip\%ZIPNAME%"
+mkdir "%ZIPDIR%\licenses"
+if errorlevel 1 exit /b 1
+copy /y "%STAGE%\LandMark.exe" "%ZIPDIR%\LandMark.exe" >nul
+if errorlevel 1 exit /b 1
+copy /y "%STAGE%\SoundTouchDLL_x64.dll" "%ZIPDIR%\SoundTouchDLL_x64.dll" >nul
+if errorlevel 1 exit /b 1
+copy /y "native\soundtouch\COPYING.TXT" "%ZIPDIR%\licenses\SoundTouch-COPYING.txt" >nul
+if errorlevel 1 exit /b 1
+copy /y "native\soundtouch\README.md" "%ZIPDIR%\licenses\SoundTouch-README.md" >nul
+if errorlevel 1 exit /b 1
+rem Windows' own tar (bsdtar) writes the zip; another tar earlier on PATH may not.
+"%SystemRoot%\System32\tar.exe" -a -cf "%STAGE%\%ZIPNAME%.zip" -C "%STAGE%\zip" "%ZIPNAME%"
+if errorlevel 1 exit /b 1
+if not exist "%STAGE%\%ZIPNAME%.zip" exit /b 1
+exit /b 0
+
+:publish
+rem Copies one finished file from the stage folder to the output folder and compares the copy byte for byte.
+if not exist "%OUT%" mkdir "%OUT%"
+copy /y "%STAGE%\%~1" "%OUT%\%~1" >nul
+if errorlevel 1 exit /b 1
+fc /b "%STAGE%\%~1" "%OUT%\%~1" >nul
+if errorlevel 1 exit /b 1
 exit /b 0
 
 :nosdk
@@ -136,7 +168,7 @@ exit /b 1
 
 :badcopy
 rem A copy that doesn't match its build is removed, with the rest of this version's output, so no partial set is left.
-for %%f in ("%OUT%\LandMark-%APPVER%-setup.exe" "%OUT%\LandMark-%APPVER%.exe" "%OUT%\LandMark-%APPVER%-small.exe") do if exist "%%~f" del /f /q "%%~f"
+for %%f in ("%OUT%\LandMark-%APPVER%-setup.exe" "%OUT%\LandMark-%APPVER%-windows-x64.zip" "%OUT%\LandMark-%APPVER%.exe" "%OUT%\LandMark-%APPVER%-small.zip" "%OUT%\LandMark-%APPVER%-small.exe") do if exist "%%~f" del /f /q "%%~f"
 echo Copying to %OUT% failed.
 
 :failed

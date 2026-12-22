@@ -13,7 +13,7 @@ internal sealed partial class MainWindow
 {
     /// <summary>This page's label column is narrower than the other pages' so the color rows and their times fit.</summary>
     private const double CombatLabelWidth = 130;
-    // Color row columns: picker, name, location, then the three "Clear the alert after" columns.
+    // Color row columns: picker, name, location, then the three "Clear the Alert After" columns.
     private const double PickerW = 56, NameW = 110, SpotW = 118, TimeW = 58, UntilW = 46;
     private static readonly string RowColumns = $"{PickerW},10,{NameW},10,{SpotW},16,{TimeW},8,{TimeW},8,{UntilW}";
 
@@ -97,7 +97,7 @@ internal sealed partial class MainWindow
             watch.Children.Add(cb);
         }
 
-        // Colors: the layout preview centered on top, the notes and the "Clear the alert after" heading, then one row
+        // Colors: the layout preview centered on top, the notes and the "Clear the Alert After" heading, then one row
         // per effect, the reset buttons and the color check.
         _combatMap.ColorOf = e => Color.Parse(CombatSettings.ColorOf(e));
         _combatMap.RestOpacity = 1;
@@ -120,8 +120,8 @@ internal sealed partial class MainWindow
         var head = new Grid { ColumnDefinitions = new ColumnDefinitions(RowColumns), Margin = new Thickness(8, 0, 8, 6) };
         var notes = Dots(
             "Times count from the latest log line; a new line restarts it.",
-            "Focused client: the one you're in. Background: all others.",
-            "Until focused: stays until you click into that client.",
+            "Focused Client: the one you're in. Background Clients: all others.",
+            "Until Focused: stays until you click into that client.",
             "A gate jump clears Warp Scramble and Warp Disruption.");
         notes.Margin = new Thickness(0, 0, 10, 0);
         notes.VerticalAlignment = VerticalAlignment.Bottom;
@@ -320,7 +320,7 @@ internal sealed partial class MainWindow
         return c;
     }
 
-    /// <summary>"Clear the alert after" over the Focused client / Background clients / Until focused columns.</summary>
+    /// <summary>"Clear the Alert After" over the Focused Client / Background Clients / Until Focused columns.</summary>
     private static Control ClearAfterHeading()
     {
         TextBlock Th(string text) => new()
@@ -338,12 +338,14 @@ internal sealed partial class MainWindow
             BorderThickness = new Thickness(0, 0, 0, 1),
             Padding = new Thickness(0, 0, 0, 2),
             Margin = new Thickness(0, 0, 0, 3),
-            Child = Th("Clear the alert after"),
+            Child = Th("Clear the Alert After"),
         };
         var cols = new Grid { ColumnDefinitions = new ColumnDefinitions($"{TimeW},8,{TimeW},8,{UntilW}") };
-        var (f, b, u) = (Th("Focused\nclient"), Th("Background\nclients"), Th("Until\nfocused"));
+        var (f, b, u) = (Th("Focused\nClient"), Th("Background\nClients"), Th("Until\nFocused"));
         cols.Children.Add(f);
-        Grid.SetColumn(b, 2);
+        // "Background" is wider than its box at the Mac's 13 pt font: let it use the gaps on both sides (still centered).
+        Grid.SetColumn(b, 1);
+        Grid.SetColumnSpan(b, 3);
         cols.Children.Add(b);
         Grid.SetColumn(u, 4);
         cols.Children.Add(u);

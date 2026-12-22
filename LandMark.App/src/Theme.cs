@@ -27,6 +27,8 @@ internal static class Palette
     public static IBrush ActiveText { get; private set; } = Brushes.DarkGreen;
     public static IBrush HoverFill { get; private set; } = Brushes.LightBlue;
     public static IBrush ErrorText { get; private set; } = Brushes.Red;
+    /// <summary>Behind something muted (a muted character's speaker, Background Clients: Muted).</summary>
+    public static IBrush ErrorFill { get; private set; } = Brushes.MistyRose;
 
     public static Color AccentBorderColor { get; private set; }
 
@@ -48,6 +50,7 @@ internal static class Palette
         AccentBorder = new SolidColorBrush(AccentBorderColor);
         HoverFill = new SolidColorBrush(Color.FromArgb(45, 55, 138, 221));
         ErrorText = B(226, 75, 74);
+        ErrorFill = dark ? B(58, 23, 23) : B(252, 232, 232);
         if (dark)
         {
             Text = B(232, 232, 230);

@@ -137,8 +137,17 @@ internal sealed partial class MainWindow : Window, IDragHost
         ToolTip.SetTip(splitter, "Drag to make the layout list wider or narrower.");
         Grid.SetColumn(splitter, 1);
         _root.Children.Add(splitter);
-        // Vertical scrolling only: the page always fits its column's width, so long notes wrap instead of widening it.
-        _pageScroll = new ScrollViewer { Content = page, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+        // The page fills the visible width, so long notes wrap instead of widening it, but never gets narrower than
+        // the layout preview or the character columns (a small screen, a wide layout list): below that it scrolls
+        // sideways instead of cutting them off, like the Settings page.
+        _pageScroll = new ScrollViewer { Content = page, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
+        _pageScroll.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == ScrollViewer.ViewportProperty) FitPageWidth();
+        };
+        // The width is rounded to device pixels, so a new scale (another display, or the scaling changed)
+        // needs a new fit even when the viewport keeps its size in DIPs.
+        ScalingChanged += (_, _) => { FitPageWidth(); FitSettingsWidth(); };
         Grid.SetColumn(_pageScroll, 2);
         _root.Children.Add(_pageScroll);
         Grid.SetColumn(_settingsView, 2);
@@ -212,6 +221,8 @@ internal sealed partial class MainWindow : Window, IDragHost
 
     private const double ListMinWidth = 180;
     private const double ListMaxWidth = 360;
+    /// <summary>The Settings page's narrowest content: the character rows with Balance and Pitch (700) and Background Clients on Quieter (676).</summary>
+    private const double SettingsMinWidth = 700;
     private const double SplitterWidth = 5;
 
     private Control BuildLayoutList()
@@ -395,8 +406,9 @@ internal sealed partial class MainWindow : Window, IDragHost
     }
 
     /// <summary>
-    /// Under the list: the Show / Hide Client info box, the Stack box (while the viewed layout has a stack), the
-    /// Combat box (while combat alerts are on), on a Mac the menu bar / Dock box, then the status line.
+    /// Under the list: the Stack box (while the viewed layout has a stack), the Show / Hide Client box, the Client
+    /// Audio box (while client audio is on), the Combat box (while combat alerts are on), on a Mac the menu bar /
+    /// Dock box, then the status line.
     /// </summary>
     private Border _combatInfo = new();
 
@@ -419,6 +431,7 @@ internal sealed partial class MainWindow : Window, IDragHost
             Bullet(_stackHotkeyLine),
             Bullet("Drag a name up or down in its stack to change the order, or off the stack to move just that character."));
         panel.Children.Insert(0, _stackInfo);
+        panel.Children.Add(BuildAudioInfo());
         panel.Children.Add(_combatInfo);
         if (Mac)
         {
@@ -602,7 +615,16 @@ internal sealed partial class MainWindow : Window, IDragHost
         StyleNote(_settingsNote);
         _settingsNote.Margin = new Thickness(0, 4, 0, 0);
         content.Children.Add(_settingsNote);
-        var scroll = new ScrollViewer { Content = content, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+        // Text wraps to the visible width (beside a scrollbar that takes space, if one ever does), but never
+        // narrower than the widest rows (a wide layout list leaves less room): below that the page scrolls
+        // sideways instead of cutting them off. A narrower page only gets taller, so this settles in one pass.
+        var scroll = new ScrollViewer { Content = content, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
+        _settingsScroll = scroll;
+        _settingsContent = content;
+        scroll.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == ScrollViewer.ViewportProperty) FitSettingsWidth();
+        };
         Grid.SetColumn(scroll, 1);
         _settingsView.Children.Add(scroll);
         UpdateSettingsNav();
@@ -625,7 +647,7 @@ internal sealed partial class MainWindow : Window, IDragHost
     public void ShowSettings(int section = -1)
     {
         if (section >= 0) _section = Math.Clamp(section, 0, SectionNames.Length - 1);
-        if (_section == CharactersSection) RefreshCharacterSettings();
+        if (_section == CharactersSection) RefreshCharacterSettings(force: true);
         _settingsNote.Text = "";
         UpdateSettingsNav();
         _layoutList.SettingsOpen = true;
@@ -849,185 +871,6 @@ internal sealed partial class MainWindow : Window, IDragHost
         return new StackPanel { Spacing = 10, Children = { lines, buttons } };
     }
 
-    // ───────────────────────────── Client audio settings ─────────────────────────────
-
-    private readonly CheckBox _audioOn = new() { Content = "Route EVE client audio through LandMark" };
-    private readonly TextBlock _audioNote = new();
-    private readonly StackPanel _audioSetup = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
-    private readonly StackPanel _audioOptions = new() { Spacing = 7 };
-    private readonly TextBlock _audioStatus = new();
-    private readonly ComboBox _audioOutput = new() { MinWidth = 260 };
-    private readonly Segmented _audioSide = new() { Items = new[] { "By monitor", "Manual", "Off" }, Width = 240 };
-    private readonly CheckBox _audioQuieter = new() { Content = "Make background clients quieter" };
-    private readonly Slider _audioDb = new() { Minimum = -30, Maximum = 0, Width = 200, TickFrequency = 1, IsSnapToTickEnabled = true };
-    private readonly TextBlock _audioDbText = new() { Width = 48 };
-    private readonly CheckBox _audioMute = new() { Content = "Mute them" };
-    private readonly Border _audioWarning = new();
-    private readonly TextBlock _audioWarningText = new();
-    private readonly TextBlock _audioOutputNote = new();
-    private List<AudioDevice> _audioDevices = new();
-    private bool _audioUpdating;
-
-    private Control BuildAudioSettings()
-    {
-        var s = _store.Settings;
-        Control Indented(params Control[] items)
-        {
-            var p = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(28, 0, 0, 0) };
-            foreach (var c in items) { c.VerticalAlignment = VerticalAlignment.Center; p.Children.Add(c); }
-            return p;
-        }
-        TextBlock Lbl(string text) => new() { Text = text, Width = 210, VerticalAlignment = VerticalAlignment.Center };
-
-        _audioOn.IsCheckedChanged += (_, _) =>
-        {
-            if (_audioUpdating) return;
-            var why = _app.Audio.SetEnabled(_audioOn.IsChecked == true);
-            if (why != null) SetNote($"Client audio couldn't start: {why}");
-            else SetNote(_audioOn.IsChecked == true
-                ? "Client audio is on. EVE clients now play through LandMark."
-                : "Client audio is off. EVE clients play on your default output again.");
-            RefreshAll();
-        };
-        _audioNote.Foreground = Palette.Muted;
-        _audioNote.FontSize = Palette.FontSize - 1;
-        _audioNote.TextWrapping = TextWrapping.Wrap;
-        _audioNote.Margin = new Thickness(28, 0, 0, 0);
-
-        _audioSetup.Margin = new Thickness(28, 2, 0, 0);
-        _audioSetup.Children.Add(MakeButton("Get VB-Cable…", () => _ = OpenLinkAsync("https://vb-audio.com/Cable/")));
-        _audioSetup.Children.Add(MakeButton("Check Again", RefreshAll));
-
-        _audioStatus.VerticalAlignment = VerticalAlignment.Center;
-        _audioOutput.SelectionChanged += (_, _) =>
-        {
-            if (_audioUpdating || _audioOutput.SelectedIndex < 0 || _audioOutput.SelectedIndex > _audioDevices.Count) return;
-            string? id = _audioOutput.SelectedIndex == 0 ? null : _audioDevices[_audioOutput.SelectedIndex - 1].Id;
-            _app.Audio.SetOutput(id);
-        };
-        _audioSide.SelectedIndex = (int)s.AudioSideMode;
-        _audioSide.Changed += i =>
-        {
-            _store.Settings.AudioSideMode = (AudioSideMode)i;
-            _app.Audio.Apply();
-            RefreshAll();
-        };
-        _audioQuieter.IsCheckedChanged += (_, _) =>
-        {
-            if (_audioUpdating) return;
-            _store.Settings.AudioQuieter = _audioQuieter.IsChecked == true;
-            _app.Audio.Apply();
-            RefreshAudio();
-        };
-        _audioDb.ValueChanged += (_, _) =>
-        {
-            if (_audioUpdating) return;
-            _store.Settings.AudioQuieterDb = Math.Round(_audioDb.Value);
-            _audioDbText.Text = $"{_store.Settings.AudioQuieterDb:0} dB".Replace("-", "−");
-            _app.Audio.Apply();
-        };
-        _audioDbText.Foreground = Palette.AccentText;
-        _audioMute.IsCheckedChanged += (_, _) =>
-        {
-            if (_audioUpdating) return;
-            _store.Settings.AudioMuteBackground = _audioMute.IsChecked == true;
-            _app.Audio.Apply();
-            RefreshAudio();
-        };
-        ToolTip.SetTip(_audioQuieter, "The focused client (the EVE client you last clicked into) stays at full volume.");
-        ToolTip.SetTip(_audioMute, "Only the focused client is heard.");
-
-        _audioWarningText.Foreground = Palette.WarnText;
-        _audioWarningText.TextWrapping = TextWrapping.Wrap;
-        _audioWarningText.VerticalAlignment = VerticalAlignment.Center;
-        var warnGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-        warnGrid.Children.Add(_audioWarningText);
-        var reroute = MakeButton(OperatingSystem.IsWindows() ? "Send EVE to VB-Cable Again" : "Send EVE Through LandMark Again", () => { _app.Audio.Reroute(); RefreshAll(); });
-        Grid.SetColumn(reroute, 1);
-        warnGrid.Children.Add(reroute);
-        _audioWarning.Child = warnGrid;
-        _audioWarning.Background = Palette.WarnFill;
-        _audioWarning.BorderBrush = Palette.WarnBorder;
-        _audioWarning.BorderThickness = new Thickness(1);
-        _audioWarning.CornerRadius = new CornerRadius(6);
-        _audioWarning.Padding = new Thickness(8, 4, 4, 4);
-        _audioWarning.Margin = new Thickness(28, 0, 0, 0);
-
-        _audioOptions.Children.Add(Indented(_audioStatus, _audioOutput));
-        _audioOutputNote.FontSize = Palette.FontSize - 1;
-        _audioOutputNote.TextWrapping = TextWrapping.Wrap;
-        _audioOutputNote.Margin = new Thickness(28, 0, 0, 0);
-        _audioOptions.Children.Add(_audioOutputNote);
-        _audioOptions.Children.Add(Indented(Lbl("Audio Side"), _audioSide));
-        var quieterLabel = new Border { Width = 210, Child = _audioQuieter };
-        _audioOptions.Children.Add(Indented(quieterLabel, _audioDb, _audioDbText, _audioMute));
-        _audioOptions.Children.Add(_audioWarning);
-
-        RefreshAudio();
-        return new StackPanel
-        {
-            Spacing = 4,
-            Children = { _audioOn, _audioNote, _audioSetup, _audioOptions },
-        };
-    }
-
-    /// <summary>Brings the client audio rows in Settings up to date (status, setup, warnings).</summary>
-    private void RefreshAudio()
-    {
-        var audio = _app.Audio;
-        var s = _store.Settings;
-        _audioUpdating = true;
-        try
-        {
-            var setup = audio.Setup;
-            bool running = audio.Running;
-            _audioOn.IsChecked = running;
-            _audioOn.IsEnabled = running || setup is AudioSetup.Ready or AudioSetup.NeedsPermission;
-            _audioNote.Text = setup switch
-            {
-                AudioSetup.NeedsCable => "Needs VB-Cable, a free virtual audio cable that only EVE will use. Install it (restart Windows if asked), then click Check again.",
-                AudioSetup.NeedsPermission => "Turning this on asks for System Audio Recording permission. No extra software is needed.",
-                AudioSetup.NotSupported => "Client audio isn't available in this build yet.",
-                _ => running ? "" : audio.StartError is { } err
-                    ? $"Client audio is on but couldn't start: {err}"
-                    : $"Per-client side and pitch, and optionally quieter background clients. {audio.SetupNote}".TrimEnd(),
-            };
-            _audioNote.IsVisible = _audioNote.Text.Length > 0;
-            _audioSetup.IsVisible = setup == AudioSetup.NeedsCable && !running;
-            _audioOptions.IsVisible = running;
-            if (!running) return;
-
-            int n = audio.ClientCount;
-            _audioStatus.Text = $"● {n} client{(n == 1 ? "" : "s")} through {(OperatingSystem.IsWindows() ? "VB-Cable" : "LandMark")} · play on";
-            _audioStatus.Foreground = audio.Playing ? Palette.SuccessDot : Palette.WarnText;
-            _audioDevices = audio.OutputDevices().ToList();
-            var items = new List<string> { $"Default output ({audio.DefaultOutputName()})" };
-            items.AddRange(_audioDevices.Select(d => d.Name));
-            // A chosen device that isn't connected stays selected, shown as such (selecting it again changes nothing).
-            bool missing = s.AudioOutputDevice != null && _audioDevices.All(d => d.Id != s.AudioOutputDevice);
-            if (missing) items.Add($"{audio.ChosenOutputName} (not connected)");
-            _audioOutput.ItemsSource = items;
-            int sel = s.AudioOutputDevice == null ? 0 : missing ? items.Count - 1 : _audioDevices.FindIndex(d => d.Id == s.AudioOutputDevice) + 1;
-            _audioOutput.SelectedIndex = Math.Max(0, sel);
-            _audioOutputNote.Text = audio.OutputNote ?? "";
-            _audioOutputNote.Foreground = audio.Playing ? Palette.Muted : Palette.WarnText;
-            _audioOutputNote.IsVisible = audio.OutputNote != null;
-
-            _audioSide.SelectedIndex = (int)s.AudioSideMode;
-            _audioQuieter.IsChecked = s.AudioQuieter;
-            _audioDb.Value = s.AudioQuieterDb;
-            _audioDbText.Text = $"{s.AudioQuieterDb:0} dB".Replace("-", "−");
-            _audioMute.IsChecked = s.AudioMuteBackground;
-            _audioMute.IsEnabled = s.AudioQuieter;
-            _audioDb.IsEnabled = s.AudioQuieter && !s.AudioMuteBackground;
-            _audioDbText.Opacity = _audioDb.IsEnabled ? 1 : 0.45;
-
-            _audioWarning.IsVisible = audio.Warning != null;
-            _audioWarningText.Text = audio.Warning ?? "";
-        }
-        finally { _audioUpdating = false; }
-    }
-
     private async Task OpenLinkAsync(string url)
     {
         try
@@ -1139,13 +982,27 @@ internal sealed partial class MainWindow : Window, IDragHost
               + (anyStack ? " Drag a name up or down in a stack to change its order." : "");
     }
 
+    private bool _keepRows;
+
+    /// <summary>Runs a change made from a row's own control without rebuilding the character list.</summary>
+    private void KeepRows(Action change)
+    {
+        _keepRows = true;
+        try { change(); }
+        finally { _keepRows = false; }
+    }
+
     private void RebuildRows()
     {
+        if (_keepRows) return;
         _list.Children.Clear();
         _rows.Clear();
         bool audio = _app.Audio.Running;
-        bool side = audio && _store.Settings.AudioSideMode != AudioSideMode.Off;
+        bool side = audio && _store.Settings.BalanceMode == AudioMode.PerLayout;
+        bool pitch = audio && _store.Settings.PitchMode == AudioMode.PerLayout;
         bool combat = _store.Settings.CombatAlerts.Enabled;
+        _listMinWidth = CharacterRow.MinRowWidth(audio, side, pitch, combat) + 2;
+        FitPageWidth();
         _combatInfo.IsVisible = combat;
         _stackInfo.IsVisible = _engine.HasStacks(_engine.ViewedLayout);
         RefreshStackInfo();
@@ -1167,12 +1024,12 @@ internal sealed partial class MainWindow : Window, IDragHost
             });
         }
         NewBox();
-        var header = CharacterRow.Header(audio, side, combat, _charSort);
+        var header = CharacterRow.Header(audio, side, pitch, combat, _charSort);
         header.CornerRadius = new CornerRadius(5, 5, 0, 0);
         box!.Children.Add(header);
         if (groups.Count == 0)
         {
-            var empty = CharacterRow.Empty(audio, side, combat);
+            var empty = CharacterRow.Empty(audio, side, pitch, combat);
             empty.CornerRadius = new CornerRadius(0, 0, 5, 5);
             box.Children.Add(empty);
         }
@@ -1244,9 +1101,12 @@ internal sealed partial class MainWindow : Window, IDragHost
                 _engine.SetFollows(n, follows);
                 SetNote($"In \"{_engine.ViewedLayout.Name}\", {n} is now {(follows ? "included in" : "skipped by")} Show All and Hide All.");
             };
-            row.SideChanged += (n, s) => { _app.Audio.For(n).Side = s; _app.Audio.Apply(); };
-            row.PitchChanged += (n, p) => { _app.Audio.For(n).Pitch = p; _app.Audio.Apply(); };
-            row.MuteChanged += (n, m) => { _app.Audio.For(n).Mute = m; _app.Audio.Apply(); };
+            // Per Layout values belong to the viewed layout (heard once it's the active one).
+            // The row already shows the new value, so these keep the list as it is (a rebuild would swap the
+            // control out from under the pointer and lose a quick second click or scroll).
+            row.SideChanged += (n, s) => KeepRows(() => _app.Audio.SetLayoutSide(_engine.ViewedLayout, n, s));
+            row.PitchChanged += (n, p) => KeepRows(() => _app.Audio.SetLayoutPitch(_engine.ViewedLayout, n, p));
+            row.MuteChanged += (n, m) => KeepRows(() => { _app.Audio.For(n).Mute = m; _app.Audio.Apply(); });
             row.CombatChanged += (n, e, on) =>
             {
                 _engine.SetCombat(n, e, on);
@@ -1327,15 +1187,15 @@ internal sealed partial class MainWindow : Window, IDragHost
     {
         var audio = _app.Audio;
         if (!audio.Running) return null;
-        var mode = _store.Settings.AudioSideMode;
-        var a = audio.For(name);
+        var s = _store.Settings;
+        var layout = _engine.ViewedLayout;
         return new AudioRow(
             Focused: audio.IsFocused(name),
-            ShowSide: mode != AudioSideMode.Off,
-            Side: audio.EffectiveSide(name),
-            SideFromMonitor: mode == AudioSideMode.ByMonitor,
-            Pitch: a.Pitch,
-            Mute: a.Mute);
+            ShowSide: s.BalanceMode == AudioMode.PerLayout,
+            Side: audio.LayoutSide(layout, name),
+            ShowPitch: s.PitchMode == AudioMode.PerLayout,
+            Pitch: audio.LayoutPitch(layout, name),
+            Mute: audio.For(name).Mute);
     }
 
     /// <summary>Character rows the window opens tall enough to show without scrolling.</summary>
@@ -1351,6 +1211,42 @@ internal sealed partial class MainWindow : Window, IDragHost
         var map = _canvas.PreferredMapSize();
         _canvas.Height = map.Height;
         _canvas.MinWidth = map.Width;
+        FitPageWidth();
+    }
+
+    /// <summary>The character list's narrowest width: its columns plus the 1 px frame around each group.</summary>
+    private double _listMinWidth = 916;
+    private ScrollViewer? _settingsScroll;
+    private StackPanel? _settingsContent;
+
+    private void FitSettingsWidth()
+    {
+        if (_settingsScroll == null || _settingsContent == null || _settingsScroll.Viewport.Width <= 0) return;
+        double width = FillWidth(_settingsScroll, _settingsContent.Margin, SettingsMinWidth);
+        if (_settingsContent.Width != width) _settingsContent.Width = width; // exact: any overflow, however small, shows a scrollbar
+    }
+
+    /// <summary>The layout page's narrowest width without cutting anything off.</summary>
+    private double LayoutPageMinWidth => Math.Max(_canvas.MinWidth, _listMinWidth);
+
+    /// <summary>Sizes the layout page to the visible width, but not below <see cref="LayoutPageMinWidth"/>.</summary>
+    private void FitPageWidth()
+    {
+        if (_pageScroll == null || _pageScroll.Viewport.Width <= 0) return;
+        double width = FillWidth(_pageScroll, _page.Margin, LayoutPageMinWidth);
+        if (_page.Width != width) _page.Width = width; // exact: any overflow, however small, shows a scrollbar
+    }
+
+    /// <summary>
+    /// The width that fills a scroller's visible width without going past it. Layout rounding snaps sizes to whole
+    /// device pixels, so a width that matches the visible width exactly can come out a fraction of a pixel wider
+    /// (0.55 at 180 %), and even that shows a sideways scrollbar: this one is rounded down a device pixel instead.
+    /// </summary>
+    private double FillWidth(ScrollViewer scroll, Thickness margin, double min)
+    {
+        double scale = RenderScaling > 0 ? RenderScaling : 1;
+        double fit = Math.Floor((scroll.Viewport.Width - margin.Left - margin.Right) * scale - 1) / scale;
+        return Math.Max(min, fit);
     }
 
     /// <summary>
@@ -1367,9 +1263,11 @@ internal sealed partial class MainWindow : Window, IDragHost
         double maxW = screen.WorkingArea.Width / scale * 0.95;
         double maxH = screen.WorkingArea.Height / scale * 0.95 - 32; // leave room for the title bar
         double listW = Math.Clamp(_store.Settings.LayoutListWidth, ListMinWidth, ListMaxWidth) + SplitterWidth;
-        double contentW = listW + Math.Max(_canvas.MinWidth, 916) + 24 + 16;
+        double contentW = listW + Math.Max(LayoutPageMinWidth, 916) + 24 + 16;
         Width = Math.Min(contentW, maxW);
         MinWidth = Width;
+        // The page's width as it will be once shown (FitPageWidth keeps it there), so its notes wrap as they will.
+        _page.Width = Math.Max(LayoutPageMinWidth, Width - listW - 24 - 16);
 
         // Lay the page out at this width with the app's styles applied, as it will be when shown.
         ApplyStyling();
@@ -1446,9 +1344,14 @@ internal sealed partial class MainWindow : Window, IDragHost
         }
     }
 
-    /// <summary>The pointer's position over a control, or null when it's outside it.</summary>
-    private static Point? Over(Control c, PointerEventArgs e)
+    /// <summary>
+    /// The pointer's position over a control, or null when it's outside it or over a part scrolled out of view
+    /// (with the page scrolled sideways, part of the preview sits hidden under the layout list).
+    /// </summary>
+    private Point? Over(Control c, PointerEventArgs e)
     {
+        var v = e.GetPosition(_pageScroll);
+        if (v.X < 0 || v.Y < 0 || v.X >= _pageScroll.Viewport.Width || v.Y >= _pageScroll.Viewport.Height) return null;
         var p = e.GetPosition(c);
         return p.X >= 0 && p.Y >= 0 && p.X < c.Bounds.Width && p.Y < c.Bounds.Height ? p : null;
     }

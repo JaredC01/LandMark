@@ -174,6 +174,14 @@ public sealed partial class Engine : IDisposable
     private static Dictionary<string, List<LandMark.Combat.CombatEffect>> CopyCombat(Layout source) =>
         source.CombatOff.ToDictionary(kv => kv.Key, kv => new List<LandMark.Combat.CombatEffect>(kv.Value), StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>A copied layout keeps the source's Per Layout balance and pitch. An empty new layout has none, so its
+    /// characters start from their Per Character values.</summary>
+    private static void CopyAudio(Layout source, Layout copy)
+    {
+        copy.Balance = new Dictionary<string, AudioSide>(source.Balance, StringComparer.OrdinalIgnoreCase);
+        copy.Pitch = new Dictionary<string, int>(source.Pitch, StringComparer.OrdinalIgnoreCase);
+    }
+
     private bool FollowsShowAll(TrackedClient c) => c.Character == null || Follows(ActiveLayout, c.Character);
 
     // ───────────────────────────── Layout management ─────────────────────────────
@@ -225,6 +233,7 @@ public sealed partial class Engine : IDisposable
             layout.IgnoreShowAll = new List<string>(source.IgnoreShowAll);
             layout.CombatOff = CopyCombat(source);
             layout.StackOrder = CopyStacks(source);
+            CopyAudio(source, layout);
         }
         S.Layouts.Add(layout);
         if (start == LayoutStart.CurrentPositions) Capture(layout);
@@ -241,6 +250,7 @@ public sealed partial class Engine : IDisposable
             name = $"{source.Name} copy {i}";
         var layout = new Layout { Name = name, IgnoreShowAll = new List<string>(source.IgnoreShowAll), CombatOff = CopyCombat(source), StackOrder = CopyStacks(source) };
         foreach (var kv in source.Spots) layout.Spots[kv.Key] = kv.Value.Clone();
+        CopyAudio(source, layout);
         S.Layouts.Add(layout);
         _viewed = layout;
         _store.Save();
@@ -1230,6 +1240,8 @@ public sealed partial class Engine : IDisposable
         foreach (var layout in S.Layouts)
         {
             layout.Spots.Remove(name);
+            layout.Balance.Remove(name);
+            layout.Pitch.Remove(name);
             TidyStacks(layout);
         }
         PendingNewCharacters.RemoveAll(p => string.Equals(p, name, StringComparison.OrdinalIgnoreCase));
@@ -1285,7 +1297,15 @@ public sealed partial class Engine : IDisposable
     public void OnWorkAreaChanged()
     {
         if (_settling) return;
-        Monitors = MonitorList.Normalize(_os.GetMonitors());
+        var now = MonitorList.Normalize(_os.GetMonitors());
+        // A display that came or went (reported here before the display-change event) goes through the normal
+        // settle, so it's remembered and its clients are handled; only the work area changing is taken as is.
+        if (!now.Select(m => m.Id).ToHashSet().SetEquals(Monitors.Select(m => m.Id)))
+        {
+            OnDisplayChanged();
+            return;
+        }
+        Monitors = now;
         Changed?.Invoke();
     }
 
@@ -1361,6 +1381,11 @@ public sealed partial class Engine : IDisposable
                     }
                 }
             }
+
+            // Moves during the settle weren't recorded (location events are ignored then): take where every
+            // client that's up sits now, so By Monitor audio and Save Client Positions don't use old positions.
+            foreach (var c in _clients.Values)
+                if (!c.Minimized && _os.Exists(c.Handle) && !_os.IsMinimized(c.Handle)) RecordRect(c, _os.GetRect(c.Handle));
 
             if (moved > 0)
                 Status?.Invoke($"A display disconnected. {moved} client{Plural(moved)} moved to the primary display until it returns.", false);

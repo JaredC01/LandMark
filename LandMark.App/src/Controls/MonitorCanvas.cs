@@ -145,13 +145,25 @@ internal sealed class MonitorCanvas : Control
         return false;
     }
 
+    /// <summary>
+    /// The layout preview's equal-size arrangement of the connected monitors, for smaller monitor drawings elsewhere
+    /// (Settings › Client Audio): each monitor's rect, from 0,0, and the size of the whole arrangement.
+    /// </summary>
+    public static (List<(MonitorInfo Monitor, Rect Rect)> Tiles, Size Size) EqualTiles(IEnumerable<MonitorInfo> monitors, double shortSide, double gap)
+    {
+        var es = monitors.Select(m => new Entry { Id = m.Id, B = m.Bounds, Info = m, Primary = m.Primary }).ToList();
+        if (es.Count == 0) return ([], default);
+        var size = LayoutEqual(es, shortSide, gap);
+        return (es.Select(e => (e.Info!, new Rect(e.X, e.Y, e.W, e.H))).ToList(), size);
+    }
+
     /// <summary>Places equal-size tiles. Returns the size of the arrangement.</summary>
-    private static Size LayoutEqual(List<Entry> es)
+    private static Size LayoutEqual(List<Entry> es, double shortSide = ShortSide, double gap = Gap)
     {
         foreach (var e in es)
         {
-            if (e.B.Width >= e.B.Height) { e.H = ShortSide; e.W = ShortSide * e.B.Width / e.B.Height; }
-            else { e.W = ShortSide; e.H = ShortSide * e.B.Height / e.B.Width; }
+            if (e.B.Width >= e.B.Height) { e.H = shortSide; e.W = shortSide * e.B.Width / e.B.Height; }
+            else { e.W = shortSide; e.H = shortSide * e.B.Height / e.B.Width; }
         }
 
         var first = es.FirstOrDefault(e => e.Primary) ?? es[0];
@@ -165,7 +177,7 @@ internal sealed class MonitorCanvas : Control
                 if (placed.Contains(m)) continue;
                 foreach (var p in placed)
                 {
-                    if (!TryPlaceNextTo(m, p, Gap)) continue;
+                    if (!TryPlaceNextTo(m, p, gap)) continue;
                     placed.Add(m);
                     break;
                 }
@@ -174,7 +186,7 @@ internal sealed class MonitorCanvas : Control
         // Anything that doesn't touch another display goes to the right.
         foreach (var m in es.Where(e => !placed.Contains(e)).ToList())
         {
-            m.X = placed.Max(p => p.X + p.W) + Gap;
+            m.X = placed.Max(p => p.X + p.W) + gap;
             m.Y = 0;
             placed.Add(m);
         }
@@ -190,10 +202,10 @@ internal sealed class MonitorCanvas : Control
                     if (b.Order <= a.Order) continue;
                     double ox = Overlap(a.X, a.X + a.W, b.X, b.X + b.W);
                     double oy = Overlap(a.Y, a.Y + a.H, b.Y, b.Y + b.H);
-                    if (ox > -Gap + 0.5 && oy > -Gap + 0.5)
+                    if (ox > -gap + 0.5 && oy > -gap + 0.5)
                     {
-                        if (ox < oy) b.X += (b.X >= a.X ? 1 : -1) * (ox + Gap);
-                        else b.Y += (b.Y >= a.Y ? 1 : -1) * (oy + Gap);
+                        if (ox < oy) b.X += (b.X >= a.X ? 1 : -1) * (ox + gap);
+                        else b.Y += (b.Y >= a.Y ? 1 : -1) * (oy + gap);
                     }
                 }
             }

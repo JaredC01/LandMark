@@ -16,10 +16,20 @@ public enum CharacterSort { Alphabetical, ByMonitor, Running }
 public enum HotkeyAction { Reapply = 1, CycleStack = 2 }
 /// <summary>Which ear a client is heard in when client audio is on. Left and Right are fully one-ear.</summary>
 public enum AudioSide { Left, Center, Right }
-/// <summary>Where each client's audio side comes from.</summary>
+/// <summary>Where each client's side came from before 0.6.0 (read from older settings files only).</summary>
 public enum AudioSideMode { ByMonitor, Manual, Off }
+/// <summary>
+/// Where a client's Balance or Pitch comes from (Settings › Client Audio): nothing (Off), the monitor its window
+/// is on, the character (the same in every layout), or the character in the active layout.
+/// </summary>
+public enum AudioMode { Off, ByMonitor, PerCharacter, PerLayout }
+/// <summary>How background clients (every EVE client but the focused one) play.</summary>
+public enum BackgroundAudio { Standard, Quieter, Muted }
 
-/// <summary>A character's client audio settings (all layouts).</summary>
+/// <summary>
+/// A character's client audio settings for every layout: its Per Character balance (<see cref="Side"/>) and pitch,
+/// and Mute (always per character).
+/// </summary>
 public sealed class CharacterAudio
 {
     public AudioSide Side { get; set; } = AudioSide.Center;
@@ -66,6 +76,10 @@ public sealed class Layout
     /// ordering hint: who is in a stack comes from <see cref="Spots"/>; anyone missing here goes after, by name.
     /// </summary>
     public Dictionary<string, List<string>> StackOrder { get; set; } = new();
+    /// <summary>Per Layout balance by character. Missing means the character's Per Character balance.</summary>
+    public Dictionary<string, AudioSide> Balance { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Per Layout pitch by character, in semitones. Missing means the character's Per Character pitch.</summary>
+    public Dictionary<string, int> Pitch { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>A monitor LandMark has seen, remembered so a disconnected one can still be shown.</summary>
@@ -78,6 +92,8 @@ public sealed class KnownMonitor
     public int Width { get; set; }
     public int Height { get; set; }
     public bool TaskbarDefault { get; set; } = true;
+    /// <summary>Pitch for clients on this monitor while Pitch is By Monitor, in semitones (the same in every layout).</summary>
+    public int Pitch { get; set; }
 
     [JsonIgnore]
     public Rectangle Bounds => new(X, Y, Width, Height);
@@ -122,13 +138,19 @@ public sealed class AppSettings
     // Client audio (off by default).
     /// <summary>Route EVE client audio through LandMark.</summary>
     public bool AudioEnabled { get; set; }
-    /// <summary>Make background (not focused) clients quieter. Off by default even when audio is on.</summary>
-    public bool AudioQuieter { get; set; }
-    /// <summary>How much quieter, in dB (0 to −30).</summary>
+    /// <summary>How background (not focused) clients play.</summary>
+    public BackgroundAudio BackgroundAudio { get; set; } = BackgroundAudio.Standard;
+    /// <summary>How much quieter background clients play with <see cref="BackgroundAudio.Quieter"/>, in dB (−1 to −30).
+    /// Kept while another choice is picked.</summary>
     public double AudioQuieterDb { get; set; } = -12;
-    /// <summary>Mute background clients instead of lowering them (only with <see cref="AudioQuieter"/>).</summary>
-    public bool AudioMuteBackground { get; set; }
-    public AudioSideMode AudioSideMode { get; set; } = AudioSideMode.ByMonitor;
+    /// <summary>Where each client's balance (left, both or right ear) comes from.</summary>
+    public AudioMode BalanceMode { get; set; } = AudioMode.Off;
+    /// <summary>Where each client's pitch comes from.</summary>
+    public AudioMode PitchMode { get; set; } = AudioMode.Off;
+    // Before 0.6.0: read from older settings files, turned into the settings above, then no longer written.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? AudioQuieter { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? AudioMuteBackground { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public AudioSideMode? AudioSideMode { get; set; }
     /// <summary>Output device ID, or null for the system default.</summary>
     public string? AudioOutputDevice { get; set; }
     /// <summary>The chosen output's name, so Settings can name it while it isn't connected.</summary>
@@ -270,11 +292,13 @@ public sealed class SettingsStore
     {
         try
         {
-            if (File.Exists(FilePath))
-                Settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Options) ?? new AppSettings();
+            string? text = File.Exists(FilePath) ? File.ReadAllText(FilePath) : null;
+            if (text != null)
+                Settings = JsonSerializer.Deserialize<AppSettings>(text, Options) ?? new AppSettings();
             else
                 IsFirstRun = true;
             Normalize();
+            KeepPreUpgradeCopy(text);
         }
         catch (Exception ex)
         {
@@ -283,9 +307,11 @@ public sealed class SettingsStore
             Settings = new AppSettings();
             try
             {
-                if (File.Exists(FilePath + ".bak"))
-                    Settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath + ".bak"), Options) ?? new();
+                string? text = File.Exists(FilePath + ".bak") ? File.ReadAllText(FilePath + ".bak") : null;
+                if (text != null)
+                    Settings = JsonSerializer.Deserialize<AppSettings>(text, Options) ?? new();
                 Normalize();
+                KeepPreUpgradeCopy(text);
             }
             catch (Exception recovery)
             {
@@ -294,6 +320,53 @@ public sealed class SettingsStore
                 Normalize();
             }
             _recovered = true;
+        }
+    }
+
+    /// <summary>The settings file kept as it was before 0.6.0 changed its client audio settings.</summary>
+    public string PreAudioUpgradePath => FilePath + ".pre-0.6.0";
+
+    private bool _upgradedAudio;
+
+    /// <summary>The settings text from before the conversion, until it's been written to <see cref="PreAudioUpgradePath"/>.</summary>
+    private string? _preUpgradeText;
+
+    /// <summary>
+    /// Settings from before 0.6.0 were just converted (Audio Side and quieter background clients to Balance,
+    /// Pitch and Background Clients). An older LandMark can't read the new audio settings and would save over
+    /// them, so the file as it was is kept once, before anything is saved: to go back to 0.5.x, put that copy
+    /// back as settings.json. An existing copy is never replaced. The text is held in memory until the copy
+    /// is written, and settings.json isn't replaced until then (see <see cref="Save"/>).
+    /// </summary>
+    private void KeepPreUpgradeCopy(string? text)
+    {
+        if (!_upgradedAudio) return;
+        _upgradedAudio = false;
+        if (text == null || File.Exists(PreAudioUpgradePath)) return;
+        _preUpgradeText = text;
+        TryWritePreUpgradeCopy();
+    }
+
+    /// <summary>Writes the pending pre-0.6.0 copy. False if it's still pending (the write failed).</summary>
+    private bool TryWritePreUpgradeCopy()
+    {
+        if (_preUpgradeText == null) return true;
+        try
+        {
+            if (!File.Exists(PreAudioUpgradePath))
+            {
+                var tmp = PreAudioUpgradePath + ".tmp";
+                File.WriteAllText(tmp, _preUpgradeText);
+                File.Move(tmp, PreAudioUpgradePath);
+                Log.Write($"Client audio settings were converted for 0.6.0. The earlier settings are kept as {Path.GetFileName(PreAudioUpgradePath)}.");
+            }
+            _preUpgradeText = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Write(ex);
+            return false;
         }
     }
 
@@ -321,7 +394,18 @@ public sealed class SettingsStore
                 if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value is { Count: > 0 } list)
                     off[kv.Key] = list.Where(Enum.IsDefined).Distinct().ToList();
             layout.CombatOff = off;
+            // Assigned one by one, like the dictionaries above: keys differing only in case keep the last one
+            // instead of throwing.
+            var balance = new Dictionary<string, AudioSide>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in layout.Balance ?? new())
+                if (!string.IsNullOrWhiteSpace(kv.Key) && Enum.IsDefined(kv.Value)) balance[kv.Key] = kv.Value;
+            layout.Balance = balance;
+            var pitch = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in layout.Pitch ?? new())
+                if (!string.IsNullOrWhiteSpace(kv.Key)) pitch[kv.Key] = Math.Clamp(kv.Value, -12, 12);
+            layout.Pitch = pitch;
         }
+        foreach (var m in s.Monitors) m.Pitch = Math.Clamp(m.Pitch, -12, 12);
         var modes = new Dictionary<string, ClientMode>(StringComparer.OrdinalIgnoreCase);
         foreach (var kv in s.LastModes ?? new Dictionary<string, ClientMode>())
             if (kv.Value != ClientMode.Unknown) modes[kv.Key] = kv.Value;
@@ -331,9 +415,11 @@ public sealed class SettingsStore
             if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value != null)
             {
                 kv.Value.Pitch = Math.Clamp(kv.Value.Pitch, -12, 12);
+                if (!Enum.IsDefined(kv.Value.Side)) kv.Value.Side = AudioSide.Center;
                 audio[kv.Key] = kv.Value;
             }
         s.CharacterAudio = audio;
+        _upgradedAudio |= UpgradeAudio(s);
         var nicks = new Dictionary<string, CharacterNickname>(StringComparer.OrdinalIgnoreCase);
         foreach (var kv in s.Nicknames ?? new Dictionary<string, CharacterNickname>())
             if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value != null)
@@ -342,7 +428,10 @@ public sealed class SettingsStore
                 if (kv.Value.Name.Length > 0 || kv.Value.Use) nicks[kv.Key] = kv.Value;
             }
         s.Nicknames = nicks;
-        s.AudioQuieterDb = Math.Clamp(double.IsFinite(s.AudioQuieterDb) ? s.AudioQuieterDb : -12, -30, 0);
+        s.AudioQuieterDb = double.IsFinite(s.AudioQuieterDb) && s.AudioQuieterDb <= -1 ? Math.Max(s.AudioQuieterDb, -30) : -12;
+        if (!Enum.IsDefined(s.BackgroundAudio)) s.BackgroundAudio = BackgroundAudio.Standard;
+        if (!Enum.IsDefined(s.BalanceMode)) s.BalanceMode = AudioMode.Off;
+        if (!Enum.IsDefined(s.PitchMode)) s.PitchMode = AudioMode.Off;
         s.CombatAlerts ??= new CombatAlertSettings();
         s.CombatAlerts.Normalize();
         if (s.Layouts.Count == 0)
@@ -353,6 +442,36 @@ public sealed class SettingsStore
             .Where(c => !string.IsNullOrWhiteSpace(c))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+
+    /// <summary>
+    /// Settings from before 0.6.0: Audio Side Manual becomes Balance Per Character, and By monitor or Off becomes
+    /// Off. By monitor was 0.5.x's default and was always saved, so a choice can't be told from the default:
+    /// everyone starts from Off, and By Monitor after 0.6.0 is a real choice (owner, 2026-12-21). Pitch becomes Per Character if any character has a pitch, else Off; and
+    /// "Make background clients quieter" (with "Mute them") becomes Standard, Quieter or Muted. New settings
+    /// files start with all three on Off / Standard.
+    /// </summary>
+    private static bool UpgradeAudio(AppSettings s)
+    {
+        bool legacy = s.AudioSideMode != null || s.AudioQuieter != null || s.AudioMuteBackground != null;
+        if (s.AudioSideMode is { } side)
+        {
+            s.BalanceMode = side switch
+            {
+                LandMark.AudioSideMode.Manual => AudioMode.PerCharacter,
+                _ => AudioMode.Off, // By monitor (0.5.x's default) and Off
+            };
+            s.PitchMode = s.CharacterAudio.Values.Any(a => a.Pitch != 0) ? AudioMode.PerCharacter : AudioMode.Off;
+        }
+        if (s.AudioQuieter is { } quieter)
+            s.BackgroundAudio = !quieter ? BackgroundAudio.Standard
+                : s.AudioMuteBackground == true ? BackgroundAudio.Muted
+                : s.AudioQuieterDb > -1 ? BackgroundAudio.Standard // "quieter" by 0 dB played at full volume
+                : BackgroundAudio.Quieter;
+        s.AudioSideMode = null;
+        s.AudioQuieter = null;
+        s.AudioMuteBackground = null;
+        return legacy;
     }
 
     public Layout Active
@@ -377,6 +496,10 @@ public sealed class SettingsStore
         try
         {
             Directory.CreateDirectory(Folder);
+            // Never replace the old settings before the copy for going back to 0.5.x exists (a failed write is
+            // reported like any failed save, and both are tried again on the next save).
+            if (!TryWritePreUpgradeCopy())
+                throw new IOException($"Couldn't keep the earlier settings as {Path.GetFileName(PreAudioUpgradePath)}.");
             var tmp = FilePath + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(Settings, Options));
             if (!_recovered && File.Exists(FilePath))

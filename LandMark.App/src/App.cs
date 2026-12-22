@@ -490,6 +490,28 @@ internal sealed class App : Application
             case "demo-overlay" when LandMark.Demo.DemoMode.Active:
                 message = LandMark.Demo.DemoCombat.Overlay(request.Layout ?? System.IO.Path.Combine(SettingsStore.Folder, "overlay.png"), _store.Settings.CombatAlerts, Overlays.LastPlans);
                 break;
+            case "demo-audio" when LandMark.Demo.DemoMode.Active:
+                // "Balance|Pitch|Background", any part empty to keep it, e.g. "PerLayout|PerLayout|Muted" (test scripts).
+                var modes = (request.Layout ?? "").Split('|');
+                string Part(int i) => i < modes.Length ? modes[i].Trim() : "";
+                static bool Parse<T>(string text, out T value) where T : struct, Enum =>
+                    Enum.TryParse(text, true, out value) && Enum.IsDefined(value) && !int.TryParse(text, out _);
+                AudioMode bal = default, pit = default;
+                BackgroundAudio bg = default;
+                if ((Part(0) != "" && !Parse(Part(0), out bal)) || (Part(1) != "" && !Parse(Part(1), out pit))
+                    || (Part(2) != "" && !Parse(Part(2), out bg)))
+                {
+                    ok = false;
+                    message = $"Expected Balance|Pitch|Background, e.g. PerLayout|ByMonitor|Quieter; got \"{request.Layout}\".";
+                    break;
+                }
+                var audio = _store.Settings;
+                if (Part(0) != "") audio.BalanceMode = bal;
+                if (Part(1) != "") audio.PitchMode = pit;
+                if (Part(2) != "") audio.BackgroundAudio = bg;
+                Audio.Apply();
+                message = $"Balance {audio.BalanceMode}, Pitch {audio.PitchMode}, Background {audio.BackgroundAudio}.";
+                break;
             case "demo-combat" when LandMark.Demo.DemoMode.Active:
                 message = LandMark.Demo.DemoCombat.Snapshot(request.Layout ?? System.IO.Path.Combine(SettingsStore.Folder, "combat.png"), _store.Settings.CombatAlerts);
                 break;

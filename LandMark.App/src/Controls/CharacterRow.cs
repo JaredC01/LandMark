@@ -30,12 +30,16 @@ internal sealed record RowInfo(
 /// <summary>A character's combat alert squares in the viewed layout (only while combat alerts are on): each effect, its color, and whether it's on.</summary>
 internal sealed record CombatRow(IReadOnlyList<(LandMark.Combat.CombatEffect Effect, Color Color, bool On)> Effects);
 
-/// <summary>A character's client audio controls (only while client audio is on).</summary>
-internal sealed record AudioRow(bool Focused, bool ShowSide, AudioSide Side, bool SideFromMonitor, int Pitch, bool Mute);
+/// <summary>
+/// A character's client audio controls (only while client audio is on): Balance and Pitch only while that setting is
+/// on Per Layout (the values are the viewed layout's), Mute always (it belongs to the character, all layouts).
+/// </summary>
+internal sealed record AudioRow(bool Focused, bool ShowSide, AudioSide Side, bool ShowPitch, int Pitch, bool Mute);
 
 /// <summary>
 /// One row in the character list (or the header row). Columns, in this order on both systems: Character (takes
-/// the rest of the width) · Show / Hide Client · [Audio Side · Pitch · Mute, while client audio is on] · [Combat, while
+/// the rest of the width) · Show / Hide Client · [Balance and Pitch while on Per Layout, and Audio (mute), while client
+/// audio is on] · [Combat, while
 /// combat alerts are on] · Taskbar (Windows) · Move now · Reset size; all but Character are fixed widths, and
 /// everything but Character is centered in its column. Each button has its own column, so Move now stays put
 /// whether or not Reset size is shown. The spot is on the name cell's second line. The focused client (audio on) has a green bar on the
@@ -61,7 +65,7 @@ internal sealed class CharacterRow : Border
     private int _col;
     private static bool Mac => PlatformFactory.IsMac;
 
-    public const double NameWidth = 270, CombatWidth = 110, FollowWidth = 112, SideWidth = 80, PitchWidth = 72, MuteWidth = 40, TaskbarWidth = 80, MoveWidth = 84, ResetWidth = 84;
+    public const double NameWidth = 270, CombatWidth = 110, FollowWidth = 112, SideWidth = 80, PitchWidth = 72, MuteWidth = 52, TaskbarWidth = 80, MoveWidth = 84, ResetWidth = 84;
     /// <summary>The switch's tooltip. "tray menu" on Windows, "menu bar menu" on a Mac.</summary>
     public static string FollowTip =>
         $"Show / Hide Client (this layout)\nIncluded: Show All and Hide All in the {MenuName} (and on Macro Deck) show and hide this character.\nSkipped: they leave it as it is. Window placement isn't affected.";
@@ -69,18 +73,25 @@ internal sealed class CharacterRow : Border
     /// <summary>What the tray / menu bar menu is called on this system.</summary>
     public static string MenuName => Mac ? "menu bar menu" : "tray menu";
 
-    public const string AudioTip = "Client audio settings belong to the character and apply in every layout.";
+    public const string LayoutAudioTip = "Set for each layout, because it's on Per Layout in Settings › Client Audio.";
+    public const string MuteTip = "Client Audio: click a speaker to mute or unmute that character's client. Muting applies in every layout.";
 
     /// <summary>The columns for the current options: Character fills the row (at least NameWidth), the rest are fixed.</summary>
     public const string CombatTip = "Combat alerts for this character in this layout. Click a square to turn that alert on or off.";
 
-    private static ColumnDefinitions Columns(bool audio, bool side, bool combat)
+    /// <summary>The narrowest a row can be without cutting a column off: every column at its width, plus the row's padding.</summary>
+    public static double MinRowWidth(bool audio, bool side, bool pitch, bool combat) =>
+        Columns(audio, side, pitch, combat).Sum(c => c.Width.IsStar ? c.MinWidth : c.Width.Value) + RowPadding.Left + RowPadding.Right;
+
+    private static readonly Thickness RowPadding = new(10, 0, 6, 0);
+
+    private static ColumnDefinitions Columns(bool audio, bool side, bool pitch, bool combat)
     {
         var w = new List<double> { FollowWidth };
         if (audio)
         {
             if (side) w.Add(SideWidth);
-            w.Add(PitchWidth);
+            if (pitch) w.Add(PitchWidth);
             w.Add(MuteWidth);
         }
         if (combat) w.Add(CombatWidth);
@@ -92,15 +103,15 @@ internal sealed class CharacterRow : Border
         return cols;
     }
 
-    private CharacterRow(string character, double height, IBrush background, bool audio, bool side, bool combat)
+    private CharacterRow(string character, double height, IBrush background, bool audio, bool side, bool pitch, bool combat)
     {
         Character = character;
         MinHeight = height;
         Background = background;
         BorderBrush = Palette.Border;
         BorderThickness = new Thickness(0, 0, 0, 1);
-        Padding = new Thickness(10, 0, 6, 0);
-        _grid = new Grid { ColumnDefinitions = Columns(audio, side, combat) };
+        Padding = RowPadding;
+        _grid = new Grid { ColumnDefinitions = Columns(audio, side, pitch, combat) };
         // The focused client's green bar, along the row's left edge (like the active layout's).
         _bar = new Border
         {
@@ -134,9 +145,9 @@ internal sealed class CharacterRow : Border
         FontSize = Palette.FontSize,
     };
 
-    public static CharacterRow Header(bool audio, bool side, bool combat, Control? sort = null)
+    public static CharacterRow Header(bool audio, bool side, bool pitch, bool combat, Control? sort = null)
     {
-        var row = new CharacterRow("", 26, Palette.ListHeader, audio, side, combat);
+        var row = new CharacterRow("", 26, Palette.ListHeader, audio, side, pitch, combat);
         row.BorderBrush = Palette.ListLine;
         if (sort == null) row.Next(Label("Character", Palette.Muted));
         else
@@ -151,15 +162,18 @@ internal sealed class CharacterRow : Border
         {
             if (side)
             {
-                var s = Label("Audio Side", Palette.Muted);
-                ToolTip.SetTip(s, "Which ear: Left, Center or Right. " + AudioTip);
+                var s = Label("Balance", Palette.Muted);
+                ToolTip.SetTip(s, "Which ear: L (Left Ear), C (Both Ears) or R (Right Ear). " + LayoutAudioTip);
                 row.Next(s);
             }
-            var p = Label("Pitch", Palette.Muted);
-            ToolTip.SetTip(p, "Pitch, in semitones (−12 to +12). " + AudioTip);
-            row.Next(p);
-            var m = Label("Mute", Palette.Muted);
-            ToolTip.SetTip(m, "Silence this character's client, focused or not. " + AudioTip);
+            if (pitch)
+            {
+                var p = Label("Pitch", Palette.Muted);
+                ToolTip.SetTip(p, "Pitch, in semitones (−12 to +12). " + LayoutAudioTip);
+                row.Next(p);
+            }
+            var m = Label("Audio", Palette.Muted);
+            ToolTip.SetTip(m, MuteTip);
             row.Next(m);
         }
         if (combat)
@@ -174,15 +188,16 @@ internal sealed class CharacterRow : Border
         return row;
     }
 
-    public static CharacterRow Empty(bool audio, bool side, bool combat)
+    public static CharacterRow Empty(bool audio, bool side, bool pitch, bool combat)
     {
-        var row = new CharacterRow("", 44, Palette.Surface, audio, side, combat);
+        var row = new CharacterRow("", 44, Palette.Surface, audio, side, pitch, combat);
         row.Next(Label("Characters appear here after they log in.", Palette.Muted), row._grid.ColumnDefinitions.Count);
         return row;
     }
 
     public CharacterRow(string name, RowInfo info)
-        : this(name, 48, info.Highlight ? Palette.AccentFill : Palette.Surface, info.Audio != null, info.Audio?.ShowSide == true, info.Combat != null)
+        : this(name, 48, info.Highlight ? Palette.AccentFill : Palette.Surface, info.Audio != null, info.Audio?.ShowSide == true,
+            info.Audio?.ShowPitch == true, info.Combat != null)
     {
         // Name, window status and spot (fixed window clients on a Mac are always Full; the tooltip says why)
         string tag;
@@ -307,61 +322,19 @@ internal sealed class CharacterRow : Border
     {
         if (audio.ShowSide)
         {
-            var side = new SideSwitch { Side = audio.Side, ReadOnly = audio.SideFromMonitor };
+            var side = new SideSwitch { Side = audio.Side };
             side.Changed += s => SideChanged?.Invoke(Character, s);
-            ToolTip.SetTip(side, audio.SideFromMonitor
-                ? "Set by this client's monitor (Settings › Audio Side: By monitor)."
-                : "Which ear this character is heard in.");
+            ToolTip.SetTip(side, "Which ear this character is heard in, in this layout.");
             Next(side);
         }
-
-        // Pitch: ‹ value ›, one semitone per click (or mouse wheel step), −12 to +12. No typing.
-        int pitch = audio.Pitch;
-        var value = new TextBlock
+        if (audio.ShowPitch)
         {
-            Text = pitch == 0 ? "0" : pitch.ToString("+0;−0"),
-            Width = 26,
-            TextAlignment = TextAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            FontSize = Palette.FontSize - 0.5,
-        };
-        Button Arrow(string glyph, int delta) => MakeArrow(glyph, () => Step(delta));
-        void Step(int delta)
-        {
-            int p = Math.Clamp(pitch + delta, -12, 12);
-            if (p == pitch) return;
-            pitch = p;
-            value.Text = p == 0 ? "0" : p.ToString("+0;−0");
-            PitchChanged?.Invoke(Character, p);
+            var stepper = new PitchStepper(audio.Pitch, "Pitch in this layout, in semitones (−12 to +12). Click ‹ / › or scroll.");
+            stepper.Changed += p => PitchChanged?.Invoke(Character, p);
+            Next(stepper);
         }
-        var stepper = new Border
-        {
-            BorderBrush = Palette.Border,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(Draw.ControlRadius),
-            ClipToBounds = true,
-            Child = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Children =
-                {
-                    Arrow("‹", -1),
-                    new Border { BorderBrush = Palette.Border, BorderThickness = new Thickness(1, 0), Background = Palette.CanvasBack, Child = value },
-                    Arrow("›", +1),
-                },
-            },
-        };
-        stepper.PointerWheelChanged += (_, e) =>
-        {
-            Step(e.Delta.Y > 0 ? 1 : -1);
-            e.Handled = true;
-        };
-        ToolTip.SetTip(stepper, "Pitch, in semitones (−12 to +12). Click ‹ / › or scroll.");
-        Next(stepper);
-
-        var mute = new CheckBox { IsChecked = audio.Mute, MinHeight = 20, MinWidth = 0, Padding = new Thickness(0) };
-        mute.IsCheckedChanged += (_, _) => MuteChanged?.Invoke(Character, mute.IsChecked == true);
-        ToolTip.SetTip(mute, "Mute: silence this character's client, focused or not.");
+        var mute = new MuteButton(audio.Mute, Character);
+        mute.Changed += m => MuteChanged?.Invoke(Character, m);
         Next(mute);
     }
 
@@ -399,25 +372,6 @@ internal sealed class CharacterRow : Border
             squares.Children.Add(sq);
         }
         Next(squares);
-    }
-
-    private static Button MakeArrow(string glyph, Action click)
-    {
-        var b = new Button
-        {
-            Content = glyph,
-            Width = 18,
-            MinWidth = 0,
-            Height = 20,
-            Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(0),
-            BorderThickness = new Thickness(0),
-            FontSize = Palette.FontSize,
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-        };
-        b.Click += (_, _) => click();
-        return b;
     }
 
     private static MenuItem MenuItem(string header, Action click, bool enabled = true)

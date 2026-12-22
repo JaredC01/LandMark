@@ -35,6 +35,8 @@ internal static class DemoData
         var s = new AppSettings
         {
             ActiveLayout = "PvP Layout",
+            // Test scripts pick light or dark (--demo-appearance=Light); otherwise the system's choice.
+            Appearance = DemoMode.Appearance,
             Characters = Characters.ToList(),
             StartWithWindows = false,
             NotifyNewCharacters = false,
@@ -48,9 +50,10 @@ internal static class DemoData
                 new KnownMonitor { Id = Right, Model = "Monitor", X = 2560, Y = 0, Width = 2560, Height = 1440 },
             ],
             AudioEnabled = true,
-            AudioQuieter = true,
+            BackgroundAudio = BackgroundAudio.Quieter,
             AudioQuieterDb = -12,
-            AudioSideMode = AudioSideMode.ByMonitor,
+            BalanceMode = AudioMode.ByMonitor,
+            PitchMode = AudioMode.PerCharacter,
             CharacterAudio = new(StringComparer.OrdinalIgnoreCase)
             {
                 ["Logi Alt"] = new() { Pitch = 2 },

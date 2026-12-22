@@ -52,6 +52,61 @@ internal static class Draw
     public static IPen Pen(IBrush brush, double thickness = 1, bool dashed = false) =>
         new Pen(brush, thickness, dashed ? new DashStyle(new double[] { 4, 3 }, 0) : null);
 
+    /// <summary>
+    /// A speaker in a square box: with sound waves, or struck through (muted). Used for Mute in the character
+    /// list and for Background Clients: Muted, so muting looks the same everywhere.
+    /// </summary>
+    public static void Speaker(DrawingContext ctx, Rect box, IBrush brush, bool muted)
+    {
+        double s = Math.Min(box.Width, box.Height) / 16, x = box.X + (box.Width - 16 * s) / 2, y = box.Y + (box.Height - 16 * s) / 2;
+        Point P(double px, double py) => new(x + px * s, y + py * s);
+        var body = new StreamGeometry();
+        using (var g = body.Open())
+        {
+            g.BeginFigure(P(2, 6), true);
+            g.LineTo(P(5, 6)); g.LineTo(P(9, 3)); g.LineTo(P(9, 13)); g.LineTo(P(5, 10)); g.LineTo(P(2, 10));
+            g.EndFigure(true);
+        }
+        ctx.DrawGeometry(brush, null, body);
+        var pen = new Pen(brush, 1.4 * s, lineCap: PenLineCap.Round);
+        if (muted)
+        {
+            ctx.DrawLine(pen, P(11, 6), P(15, 10));
+            ctx.DrawLine(pen, P(15, 6), P(11, 10));
+            return;
+        }
+        var waves = new StreamGeometry();
+        using (var g = waves.Open())
+        {
+            g.BeginFigure(P(11, 5.5), false);
+            g.ArcTo(P(11, 10.5), new Size(3.5 * s, 3.5 * s), 0, false, SweepDirection.Clockwise);
+            g.EndFigure(false);
+            g.BeginFigure(P(12.5, 3.5), false);
+            g.ArcTo(P(12.5, 12.5), new Size(6 * s, 6 * s), 0, false, SweepDirection.Clockwise);
+            g.EndFigure(false);
+        }
+        ctx.DrawGeometry(null, pen, waves);
+    }
+
+    /// <summary>Headphones in a square box (the ear labels on Settings › Client Audio's monitors).</summary>
+    public static void Headphones(DrawingContext ctx, Rect box, IBrush brush)
+    {
+        double s = Math.Min(box.Width, box.Height) / 16, x = box.X + (box.Width - 16 * s) / 2, y = box.Y + (box.Height - 16 * s) / 2;
+        Point P(double px, double py) => new(x + px * s, y + py * s);
+        var band = new StreamGeometry();
+        using (var g = band.Open())
+        {
+            g.BeginFigure(P(3, 9.5), false);
+            g.LineTo(P(3, 8));
+            g.ArcTo(P(13, 8), new Size(5 * s, 5 * s), 0, false, SweepDirection.Clockwise);
+            g.LineTo(P(13, 9.5));
+            g.EndFigure(false);
+        }
+        ctx.DrawGeometry(null, new Pen(brush, 1.3 * s), band);
+        ctx.DrawRectangle(brush, null, new Rect(P(2, 9), P(5, 14)), s, s);
+        ctx.DrawRectangle(brush, null, new Rect(P(11, 9), P(14, 14)), s, s);
+    }
+
     public static Cursor Hand { get; } = new(StandardCursorType.Hand);
     public static Cursor Move { get; } = new(StandardCursorType.SizeAll);
 }
@@ -242,6 +297,21 @@ internal sealed class Segmented : Control
     /// <summary>Text size; the app's size minus half a point when null.</summary>
     public double? TextSize { get; set; }
 
+    /// <summary>A tooltip for each segment, shown for the one under the pointer.</summary>
+    public string[]? Tips { get; set; }
+
+    /// <summary>A segment that mutes something: it shows a struck-through speaker, and turns red while selected.</summary>
+    public int MutedIndex { get; set; } = -1;
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        base.OnPointerMoved(e);
+        if (Tips is not { } tips || tips.Length != _items.Length) return;
+        double px = e.GetPosition(this).X;
+        int hit = Math.Clamp(Array.FindLastIndex(Segments(), s => px >= s.X), 0, tips.Length - 1);
+        if (!Equals(ToolTip.GetTip(this), tips[hit])) ToolTip.SetTip(this, tips[hit]);
+    }
+
     /// <summary>Each segment's left edge and width.</summary>
     private (double X, double W)[] Segments()
     {
@@ -270,12 +340,29 @@ internal sealed class Segmented : Control
             for (int i = 0; i < _items.Length; i++)
             {
                 var r = new Rect(segments[i].X, 0, segments[i].W, h);
-                if (i == _selected) ctx.DrawRectangle(Palette.AccentFill, null, r);
-                Draw.TextIn(ctx, _items[i], TextSize ?? Palette.FontSize - 0.5, i == _selected ? Palette.AccentText : Palette.Text, r.Deflate(new Thickness(3, 0)), HAlign.Center);
+                bool on = i == _selected, muted = i == MutedIndex;
+                if (on) ctx.DrawRectangle(muted ? Palette.ErrorFill : Palette.AccentFill, null, r);
+                var fore = on ? (muted ? Palette.ErrorText : Palette.AccentText) : Palette.Text;
+                double size = TextSize ?? Palette.FontSize - 0.5;
+                if (muted)
+                {
+                    // The speaker, then the text, centered together.
+                    const double icon = 13, gap = 5;
+                    double tw = Draw.Measure(_items[i], size).Width, x0 = r.X + Math.Max(3, (r.Width - icon - gap - tw) / 2);
+                    Draw.Speaker(ctx, new Rect(x0, (h - icon) / 2, icon, icon), on ? Palette.ErrorText : Palette.Muted, muted: true);
+                    Draw.TextIn(ctx, _items[i], size, fore, new Rect(x0 + icon + gap, 0, Math.Max(1, r.Right - x0 - icon - gap - 3), h));
+                }
+                else Draw.TextIn(ctx, _items[i], size, fore, r.Deflate(new Thickness(3, 0)), HAlign.Center);
                 if (i > 0) ctx.DrawLine(border, new Point(r.X + 0.5, 0), new Point(r.X + 0.5, h));
             }
         }
         ctx.DrawRectangle(null, border, new Rect(0.5, 0.5, w - 1, h - 1), Draw.ControlRadius - 0.5, Draw.ControlRadius - 0.5);
+        if (_selected == MutedIndex && _selected >= 0 && _selected < segments.Length)
+        {
+            // The selected muted segment gets a red outline of its own.
+            var r = new Rect(segments[_selected].X, 0, segments[_selected].W, h).Deflate(0.5);
+            ctx.DrawRectangle(null, Draw.Pen(Palette.ErrorText), r, Draw.ControlRadius - 0.5, Draw.ControlRadius - 0.5);
+        }
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -371,15 +458,11 @@ internal sealed class NameCell : Control
     }
 }
 
-/// <summary>
-/// Client audio side: L / C / R in one small control. Editable (blue) in Manual mode; read-only (grey) when
-/// the side comes from the client's monitor.
-/// </summary>
+/// <summary>Client audio balance: L / C / R (left ear, both ears, right ear) in one small control.</summary>
 internal sealed class SideSwitch : Control
 {
     private static readonly string[] Labels = { "L", "C", "R" };
     public AudioSide Side { get; set; } = AudioSide.Center;
-    public bool ReadOnly { get; init; }
     public event Action<AudioSide>? Changed;
 
     public SideSwitch()
@@ -399,8 +482,8 @@ internal sealed class SideSwitch : Control
             {
                 var cell = new Rect(r.X + i * cw, r.Y, cw, r.Height);
                 bool on = i == (int)Side;
-                if (on) ctx.FillRectangle(ReadOnly ? Palette.NeutralTag : Palette.AccentFill, cell);
-                var fore = on ? (ReadOnly ? Palette.Text : Palette.AccentText) : Palette.Muted;
+                if (on) ctx.FillRectangle(Palette.AccentFill, cell);
+                var fore = on ? Palette.AccentText : Palette.Muted;
                 Draw.TextIn(ctx, Labels[i], Palette.FontSize * 0.9, fore, cell, HAlign.Center, bold: on);
                 if (i > 0) ctx.DrawLine(Draw.Pen(Palette.Border), new Point(cell.X, r.Y), new Point(cell.X, r.Bottom));
             }
@@ -410,12 +493,202 @@ internal sealed class SideSwitch : Control
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
-        if (ReadOnly) return;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return; // right-click is the row's menu
         int i = Math.Clamp((int)(e.GetPosition(this).X / (Bounds.Width / 3)), 0, 2);
         e.Handled = true;
         if ((AudioSide)i == Side) return;
         Side = (AudioSide)i;
         InvalidateVisual();
         Changed?.Invoke(Side);
+    }
+}
+
+/// <summary>
+/// Pitch in semitones (−12 to +12): ‹ value ›, one step per click or mouse wheel notch, no typing. The same
+/// control everywhere pitch is set: the character list, Settings › Characters, and the monitors in Settings ›
+/// Client Audio.
+/// </summary>
+internal sealed class PitchStepper : Border
+{
+    private readonly TextBlock _value;
+    private int _pitch;
+    private double _wheel;
+
+    public event Action<int>? Changed;
+
+    public PitchStepper(int pitch, string? tip = null)
+    {
+        _pitch = Math.Clamp(pitch, -12, 12);
+        _value = new TextBlock
+        {
+            Width = 26,
+            TextAlignment = TextAlignment.Center,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            FontSize = Palette.FontSize - 0.5,
+        };
+        Show();
+        BorderBrush = Palette.Border;
+        BorderThickness = new Thickness(1);
+        CornerRadius = new CornerRadius(Draw.ControlRadius);
+        ClipToBounds = true;
+        Child = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Children =
+            {
+                Arrow("‹", -1),
+                new Border { BorderBrush = Palette.Border, BorderThickness = new Thickness(1, 0), Background = Palette.CanvasBack, Child = _value },
+                Arrow("›", +1),
+            },
+        };
+        PointerWheelChanged += (_, e) =>
+        {
+            // One step per notch: trackpads send small fractions, so they add up first; sideways scrolling is ignored.
+            if (e.Delta.Y == 0) return; // left unhandled so a scroller around it still scrolls sideways
+            e.Handled = true;
+            if (Math.Sign(e.Delta.Y) != Math.Sign(_wheel)) _wheel = 0;
+            _wheel += e.Delta.Y;
+            int steps = (int)Math.Truncate(_wheel); // a multi-notch event is one change (one save)
+            _wheel -= steps;
+            if (steps != 0) Step(steps);
+        };
+        ToolTip.SetTip(this, tip ?? "Pitch, in semitones (−12 to +12). Click ‹ / › or scroll.");
+    }
+
+    /// <summary>The pitch shown; setting it doesn't raise <see cref="Changed"/>.</summary>
+    public int Value
+    {
+        get => _pitch;
+        set { _pitch = Math.Clamp(value, -12, 12); Show(); }
+    }
+
+    private void Show() => _value.Text = _pitch == 0 ? "0" : _pitch.ToString("+0;−0");
+
+    private void Step(int delta)
+    {
+        int p = Math.Clamp(_pitch + delta, -12, 12);
+        if (p == _pitch) return;
+        _pitch = p;
+        Show();
+        Changed?.Invoke(p);
+    }
+
+    private Button Arrow(string glyph, int delta)
+    {
+        var b = new Button
+        {
+            Content = glyph,
+            Width = 18,
+            MinWidth = 0,
+            Height = 20,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(0),
+            BorderThickness = new Thickness(0),
+            FontSize = Palette.FontSize,
+            HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+            VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
+        };
+        b.Click += (_, _) => Step(delta);
+        return b;
+    }
+}
+
+/// <summary>
+/// A character's Mute in the character list: a speaker, struck through in red while muted. Click it, or Tab to it
+/// and press Space or Enter. Screen readers see a check box named "Mute (character)".
+/// </summary>
+internal sealed class MuteButton : Control
+{
+    private bool _muted;
+    private bool _keyboardFocus;
+
+    public event Action<bool>? Changed;
+
+    public MuteButton(bool muted, string character)
+    {
+        _muted = muted;
+        Width = 26;
+        Height = 22;
+        Cursor = Draw.Hand;
+        Focusable = true;
+        IsTabStop = true;
+        Avalonia.Automation.AutomationProperties.SetName(this, $"Mute {character}");
+        Tip();
+    }
+
+    public bool Muted => _muted;
+
+    private void Tip() => ToolTip.SetTip(this, _muted
+        ? "Muted in every layout. Click to hear this character's client again."
+        : "Click to mute this character's client in every layout.");
+
+    public override void Render(DrawingContext ctx)
+    {
+        var r = new Rect(0.5, 0.5, Bounds.Width - 1, Bounds.Height - 1);
+        ctx.DrawRectangle(_muted ? Palette.ErrorFill : Palette.Surface, Draw.Pen(_muted ? Palette.ErrorText : Palette.Border), r,
+            Draw.ControlRadius - 0.5, Draw.ControlRadius - 0.5);
+        if (_keyboardFocus)
+            ctx.DrawRectangle(null, Draw.Pen(Palette.AccentBorder, 2), r.Deflate(1), Draw.ControlRadius - 1, Draw.ControlRadius - 1);
+        Draw.Speaker(ctx, new Rect(Bounds.Width / 2 - 7, Bounds.Height / 2 - 7, 14, 14), _muted ? Palette.ErrorText : Palette.Text, _muted);
+    }
+
+    public void Toggle()
+    {
+        _muted = !_muted;
+        Tip();
+        InvalidateVisual();
+        // Screen readers hear the new state.
+        Avalonia.Automation.Peers.ControlAutomationPeer.FromElement(this)?.RaisePropertyChangedEvent(
+            Avalonia.Automation.TogglePatternIdentifiers.ToggleStateProperty,
+            _muted ? Avalonia.Automation.Provider.ToggleState.Off : Avalonia.Automation.Provider.ToggleState.On,
+            _muted ? Avalonia.Automation.Provider.ToggleState.On : Avalonia.Automation.Provider.ToggleState.Off);
+        Changed?.Invoke(_muted);
+    }
+
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        base.OnPointerPressed(e);
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        e.Handled = true;
+        Toggle();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Key is not (Key.Space or Key.Enter)) return;
+        e.Handled = true;
+        Toggle();
+    }
+
+    protected override void OnGotFocus(FocusChangedEventArgs e)
+    {
+        base.OnGotFocus(e);
+        _keyboardFocus = e.NavigationMethod == NavigationMethod.Tab;
+        InvalidateVisual();
+    }
+
+    protected override void OnLostFocus(FocusChangedEventArgs e)
+    {
+        base.OnLostFocus(e);
+        _keyboardFocus = false;
+        InvalidateVisual();
+    }
+
+    protected override Avalonia.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+
+    private sealed class Peer(MuteButton owner) : Avalonia.Automation.Peers.ControlAutomationPeer(owner), Avalonia.Automation.Provider.IToggleProvider
+    {
+        protected override Avalonia.Automation.Peers.AutomationControlType GetAutomationControlTypeCore() =>
+            Avalonia.Automation.Peers.AutomationControlType.CheckBox;
+
+        public Avalonia.Automation.Provider.ToggleState ToggleState =>
+            owner.Muted ? Avalonia.Automation.Provider.ToggleState.On : Avalonia.Automation.Provider.ToggleState.Off;
+
+        public void Toggle()
+        {
+            EnsureEnabled();
+            owner.Toggle();
+        }
     }
 }
