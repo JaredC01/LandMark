@@ -32,6 +32,7 @@ internal static class X11Overlay
         nint reqType, out nint actualType, out int actualFormat, out nuint items, out nuint bytesAfter, out nint data);
     [DllImport("libX11.so.6")] private static extern int XFree(nint data);
     [DllImport("libX11.so.6")] private static extern nint XDefaultRootWindow(nint display);
+    [DllImport("libXext.so.6")] private static extern void XShapeCombineMask(nint display, nint window, int destKind, int xOff, int yOff, nint mask, int op);
     [DllImport("libXext.so.6")] private static extern void XShapeCombineRectangles(nint display, nint window, int destKind, int xOff, int yOff, nint rectangles, int count, int op, int ordering);
 
     /// <summary>X11 window of each process, from the window manager's client list (refreshed when a pid isn't in it).</summary>
@@ -103,11 +104,56 @@ internal static class X11Overlay
         return _display != 0;
     }
 
+    /// <summary>Whether the window takes the clicks on it, or lets them through to the one below.</summary>
+    public static void SetClickable(nint window, bool clickable)
+    {
+        lock (Lock)
+        {
+            if (!Open()) return;
+            try
+            {
+                // No mask: the input region is the whole window again.
+                if (clickable) XShapeCombineMask(_display, window, ShapeInput, 0, 0, 0, ShapeSet);
+                else XShapeCombineRectangles(_display, window, ShapeInput, 0, 0, 0, 0, ShapeSet, Unsorted);
+                XFlush(_display);
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+            {
+                _failed = true;
+                Log.Write("X11: " + ex.Message);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Tells the window manager this window takes no keyboard focus, so a click on it leaves focus with the client in
+    /// use: the input hint is off, and it doesn't ask to be offered focus either.
+    /// </summary>
+    private static void NeverFocus(nint window)
+    {
+        const long inputHint = 1;
+        var hints = new nint[9];
+        if (Cardinals(window, "WM_HINTS") is { } old)
+            for (int i = 0; i < Math.Min(old.Length, hints.Length); i++) hints[i] = (nint)old[i];
+        hints[0] |= (nint)inputHint;
+        hints[1] = 0;
+        var type = XInternAtom(_display, "WM_HINTS", false);
+        XChangeProperty(_display, window, type, type, 32, PropModeReplace, hints, hints.Length);
+
+        if (Cardinals(window, "WM_PROTOCOLS") is not { } protocols) return;
+        var kept = protocols.Select(p => (nint)p).Where(p => p != XInternAtom(_display, "WM_TAKE_FOCUS", false)).ToArray();
+        if (kept.Length < protocols.Length)
+            XChangeProperty(_display, window, XInternAtom(_display, "WM_PROTOCOLS", false), XInternAtom(_display, "ATOM", false), 32, PropModeReplace, kept, kept.Length);
+    }
+
     /// <summary>The title KWin will see for an overlay.</summary>
     public static string TitleFor(nint window) => $"LandMark combat alert {window}";
 
-    /// <summary>Makes the window click-through and gives it its unique title. False if X11 isn't reachable.</summary>
-    public static bool Prepare(nint window)
+    /// <summary>
+    /// Makes the window click-through and gives it its unique title; <paramref name="onTop"/> also puts it above every
+    /// other window. False if X11 isn't reachable.
+    /// </summary>
+    public static bool Prepare(nint window, bool onTop = true)
     {
         lock (Lock)
         {
@@ -130,6 +176,13 @@ internal static class X11Overlay
                     XInternAtom(_display, "UTF8_STRING", false), 8, PropModeReplace, title, title.Length);
                 XChangeProperty(_display, window, XInternAtom(_display, "WM_NAME", false),
                     XInternAtom(_display, "STRING", false), 8, PropModeReplace, title, title.Length);
+
+                if (!onTop)
+                {
+                    NeverFocus(window);
+                    XFlush(_display);
+                    return true;
+                }
 
                 // An on-screen display (like KDE's volume popup) stays above everything, including a client KWin
                 // treats as full screen: a borderless window that exactly covers a display, such as a Fixed Window

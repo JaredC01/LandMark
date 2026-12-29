@@ -52,7 +52,10 @@ internal sealed partial class MainWindow : Window, IDragHost
     private readonly TextBlock _note = new();
     private readonly HotkeyBox _hotkey = new();
     private readonly HotkeyBox _cycleHotkey = new();
+    /// <summary>The viewed layout's own hotkey, under the layout buttons.</summary>
+    private readonly HotkeyBox _layoutHotkey = new();
     private readonly Segmented _appearance = new();
+    private readonly Segmented _stackNames = new();
     private readonly Border _restartNote = new();
     private readonly TextBlock _restartText = new();
     private readonly Canvas _overlay = new() { IsHitTestVisible = false };
@@ -235,6 +238,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         };
         _layoutList.ApplyRequested += layout => { ShowLayoutPage(); ApplyLayout(layout); };
         _layoutList.SettingsRequested += () => ShowSettings();
+        _layoutList.UpdateRequested += () => ShowSettings(App.AboutSection);
         _layoutList.MenuRequested += ShowLayoutMenu;
         _layoutList.NewRequested += () => _ = NewLayoutAsync();
         _layoutList.SortChanged += sort =>
@@ -270,10 +274,10 @@ internal sealed partial class MainWindow : Window, IDragHost
 
         var save = MakeButton("Save Client Positions", () =>
         {
-            int n = _engine.Capture();
-            SetNote(n == 0
+            int n = _engine.Capture(_engine.ViewedLayout, out var full);
+            SetNote((n == 0 && full.Count == 0
                 ? "No running EVE clients to save."
-                : $"Saved the current positions of {n} EVE client{(n == 1 ? "" : "s")} to \"{_engine.ViewedLayout.Name}\".");
+                : $"Saved the current positions of {n} EVE client{(n == 1 ? "" : "s")} to \"{_engine.ViewedLayout.Name}\".") + _engine.NotSavedNote(full));
         });
         ToolTip.SetTip(save, "Saves where your running EVE clients are on screen right now into this layout.");
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -284,11 +288,30 @@ internal sealed partial class MainWindow : Window, IDragHost
         bar.Children.Add(buttons);
 
         _viewNote.Foreground = Palette.Muted;
-        _viewNote.Margin = new Thickness(0, 5, 0, 0);
+        _viewNote.VerticalAlignment = VerticalAlignment.Center;
         _viewNote.TextWrapping = TextWrapping.Wrap;
-        Grid.SetRow(_viewNote, 1);
-        Grid.SetColumnSpan(_viewNote, 2);
-        bar.Children.Add(_viewNote);
+        // Second line: what's being viewed, and this layout's hotkey under the buttons.
+        WireHotkey(_layoutHotkey, () => _app.HotkeyBook.IdOf(_engine.ViewedLayout));
+        var hotkey = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Margin = new Thickness(12, 0, 0, 0),
+            Children =
+            {
+                new TextBlock { Text = "Hotkey", Foreground = Palette.Muted, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 2, 0) },
+                _layoutHotkey,
+                _layoutHotkey.ClearButton,
+            },
+        };
+        ToolTip.SetTip(hotkey, "Applies this layout from anywhere, EVE included.");
+        var second = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 6, 0, 0) };
+        second.Children.Add(_viewNote);
+        Grid.SetColumn(hotkey, 1);
+        second.Children.Add(hotkey);
+        Grid.SetRow(second, 1);
+        Grid.SetColumnSpan(second, 2);
+        bar.Children.Add(second);
         return bar;
     }
 
@@ -303,7 +326,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         if (!was) SetNote($"\"{layout.Name}\" is now the active layout. {n} client{(n == 1 ? "" : "s")} moved.");
     }
 
-    /// <summary>The row menu (⋮ or right-click): Apply layout (not on the active one), Rename…, Duplicate, Delete.</summary>
+    /// <summary>The row menu (⋮ or right-click): Apply Layout (not on the active one), Hotkey…, Rename…, Duplicate, Delete.</summary>
     private void ShowLayoutMenu(Layout layout, Control anchor)
     {
         var items = new List<Control>();
@@ -314,6 +337,15 @@ internal sealed partial class MainWindow : Window, IDragHost
             items.Add(apply);
             items.Add(new Separator());
         }
+        // Hotkey…: this layout's page, already recording in its hotkey box.
+        // The saved keys show on the right.
+        var keys = new TextBlock { Text = layout.Hotkey?.Display, Foreground = Palette.Muted };
+        Grid.SetColumn(keys, 1);
+        var hotkey = new MenuItem
+        {
+            Header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 24, Children = { new TextBlock { Text = "Hotkey…" }, keys } },
+        };
+        hotkey.Click += (_, _) => RecordLayoutHotkey(layout);
         var rename = new MenuItem { Header = "Rename…" };
         rename.Click += (_, _) => _ = RenameLayoutAsync(layout);
         var duplicate = new MenuItem { Header = "Duplicate" };
@@ -324,7 +356,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         };
         var delete = new MenuItem { Header = "Delete" };
         delete.Click += (_, _) => _ = DeleteLayoutAsync(layout);
-        items.AddRange([rename, duplicate, delete]);
+        items.AddRange([hotkey, rename, duplicate, delete]);
         var menu = new ContextMenu { ItemsSource = items };
         menu.Open(anchor);
     }
@@ -712,6 +744,17 @@ internal sealed partial class MainWindow : Window, IDragHost
         _restartNote.Padding = new Thickness(8, 3, 4, 3);
         _restartNote.IsVisible = false;
 
+        _stackNames.Items = new[] { "While Switching", "Always" };
+        _stackNames.SelectedIndex = (int)s.StackNames;
+        _stackNames.Width = 220;
+        _stackNames.Changed += i =>
+        {
+            _store.Settings.StackNames = (StackNamesMode)i;
+            _store.Save();
+            _app.Overlays.Refresh();
+        };
+        Control UnderControls(Control notes) => new Border { Margin = new Thickness(SettingLabelWidth + 8, 0, 0, 0), Child = notes };
+
         // Hotkeys: Reapply layout and Cycle stacked clients, both off until set. Each sentence on its own line.
         var example = Mac ? "Control + Option + Shift + F12" : "Ctrl + Alt + Shift + F12";
         var hotkeys = new StackPanel
@@ -723,18 +766,19 @@ internal sealed partial class MainWindow : Window, IDragHost
                 new TextBlock { Text = "Hotkeys", FontWeight = FontWeight.SemiBold },
                 HotkeyNote("Both are off until you set them.", 0),
                 HotkeyNote($"A hotkey works everywhere, EVE included, so pick a combination you don't use in game, such as {example}.", 0),
-                HotkeyRow(HotkeyAction.Reapply, _hotkey),
+                HotkeyNote("Each layout can have its own hotkey too. Set it at the top of the layout's page, or in its ⋮ menu.", 0),
+                HotkeyRow(HotkeyId.Reapply, _hotkey),
                 HotkeyNote("Moves every client back to its spot in the active layout."),
-                HotkeyRow(HotkeyAction.CycleStack, _cycleHotkey),
-                new Border
-                {
-                    Margin = new Thickness(SettingLabelWidth + 8, 0, 0, 0),
-                    Child = Dots(
-                        "Brings the next client in a stack to the front and gives it focus, in the stack's order.",
-                        "It works on the stack of the client you are in, or the stack under the mouse pointer.",
-                        "A white bubble at the top of the client names who's now in front, for a moment.",
-                        "Windowed clients don't get one: their title bar already shows the name."),
-                },
+                HotkeyRow(HotkeyId.CycleStack, _cycleHotkey),
+                UnderControls(Dots(
+                    "Brings the next client in a stack to the front and gives it focus, in the stack's order.",
+                    "It works on the stack of the client you are in, or the stack under the mouse pointer.",
+                    "On a monitor set to Cycle together, all of its stacks change at once.")),
+                Cell("Stack Names", _stackNames),
+                UnderControls(Dots(
+                    "While Switching: the names of the stack's clients show for a moment after each press.",
+                    "Always: the names stay, unless another app covers the client.",
+                    "A combat alert shows them either way.")),
             },
         };
 
@@ -761,8 +805,6 @@ internal sealed partial class MainWindow : Window, IDragHost
         };
     }
 
-    private static string HotkeyName(HotkeyAction a) => a == HotkeyAction.CycleStack ? "Cycle Stacked Clients" : "Reapply Layout";
-
     /// <summary>A muted line in the Hotkeys group; by default lined up under the hotkey box.</summary>
     private static TextBlock HotkeyNote(string text, double indent = SettingLabelWidth + 8) => new()
     {
@@ -774,11 +816,21 @@ internal sealed partial class MainWindow : Window, IDragHost
     };
 
     /// <summary>One hotkey: its name, the box that shows (and records) it, Record and Clear.</summary>
-    private Control HotkeyRow(HotkeyAction action, HotkeyBox box)
+    private Control HotkeyRow(HotkeyId id, HotkeyBox box)
     {
-        string Shown() => _app.SavedHotkey(action)?.Display ?? "Not set";
+        WireHotkey(box, () => id);
+        return Cell(_app.HotkeyBook.Name(id), box, box.ClearButton);
+    }
+
+    /// <summary>
+    /// Connects a hotkey box to the hotkey it records. The layout's box follows the viewed layout, so which hotkey
+    /// it is gets asked each time; viewing another layout ends a recording first (see RefreshLayouts).
+    /// </summary>
+    private void WireHotkey(HotkeyBox box, Func<HotkeyId> which)
+    {
+        string Shown() => _app.HotkeyBook.Saved(which())?.Display ?? "Not set";
         box.Text = Shown();
-        box.Captured += (key, mods) => OnHotkeyCaptured(action, box, key, mods);
+        box.Captured += (key, mods) => OnHotkeyCaptured(which(), box, key, mods);
         box.Cancelled += () =>
         {
             box.StopRecording(Shown());
@@ -791,12 +843,35 @@ internal sealed partial class MainWindow : Window, IDragHost
         };
         box.ClearRequested += () =>
         {
-            _app.TrySetHotkey(action, null);
+            var id = which();
+            if (_app.HotkeyBook.Saved(id) == null) return;
+            _app.TrySetHotkey(id, null);
             box.StopRecording("Not set");
-            SetNote($"{HotkeyName(action)} hotkey cleared.");
-            RefreshStackInfo();
+            SetNote($"{_app.HotkeyBook.Name(id)} hotkey cleared.");
+            HotkeysChanged();
         };
-        return Cell(HotkeyName(action), box, box.ClearButton);
+    }
+
+    private void HotkeysChanged()
+    {
+        RefreshStackInfo();
+        RefreshLayouts();
+    }
+
+    /// <summary>Hotkey… in a layout's menu: its page (without applying it), recording in its hotkey box.</summary>
+    private void RecordLayoutHotkey(Layout layout)
+    {
+        ShowLayoutPage();
+        _engine.ViewLayout(layout);
+        RefreshLayouts();
+        // After the menu has closed and given focus back, or that would end the recording at once.
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (_engine.ViewedLayout != layout || _layoutHotkey.Recording) return;
+            _app.Shell.SuspendHotkeys();
+            _layoutHotkey.BringIntoView();
+            _layoutHotkey.StartRecording();
+        }, Avalonia.Threading.DispatcherPriority.Background);
     }
 
     private Control BuildLayoutSettings()
@@ -868,7 +943,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         buttons.Children.Add(MakeButton("Open Log Folder", () => _app.Shell.OpenFolder(SettingsStore.Folder)));
         buttons.Children.Add(MakeButton("Copy Version Info", () => _ = CopyVersionInfoAsync()));
         var lines = new StackPanel { Spacing = 4, Children = { about, credit } };
-        return new StackPanel { Spacing = 10, Children = { lines, buttons } };
+        return new StackPanel { Spacing = 10, Children = { lines, BuildUpdates(), new Border { Height = 2 }, buttons } };
     }
 
     private async Task OpenLinkAsync(string url)
@@ -926,6 +1001,7 @@ internal sealed partial class MainWindow : Window, IDragHost
         RefreshCombat();
         RefreshRestartNote();
         RefreshNotes();
+        RefreshUpdates();
         if (_settingsView.IsVisible && _section == CharactersSection) RefreshCharacterSettings();
         UpdateSizing();
         _canvas.Highlight = _highlight;
@@ -934,12 +1010,18 @@ internal sealed partial class MainWindow : Window, IDragHost
 
     public void RefreshPermission() => _permBanner.IsVisible = Mac && !_app.Shell.HasWindowAccess(prompt: false);
 
+    private Layout? _hotkeyLayout;
+
     private void RefreshLayouts()
     {
         var viewed = _engine.ViewedLayout;
         bool isActive = viewed == _engine.ActiveLayout;
         _layoutList.SetLayouts(_engine.OrderedLayouts(), viewed, _engine.ActiveLayout, _store.Settings.LayoutSort);
         _viewName.Text = viewed.Name;
+        // Another layout is on the page now: its hotkey, and no recording left over from the last one.
+        if (_hotkeyLayout != viewed) _layoutHotkey.CancelRecording();
+        _hotkeyLayout = viewed;
+        _layoutHotkey.Text = viewed.Hotkey?.Display ?? "Not set";
         ToolTip.SetTip(_viewName, viewed.Name);
         _viewTagText.Text = isActive ? "Active" : "Not active";
         _viewTagText.Foreground = isActive ? Palette.ActiveText : Palette.Muted;
@@ -1390,7 +1472,8 @@ internal sealed partial class MainWindow : Window, IDragHost
             ctx.FillRectangle(Palette.WindowBack, new Rect(0, 0, w, h));
             ctx.DrawImage(list, new Rect(0, 0, listW, listH));
             ctx.FillRectangle(Palette.Border, new Rect(listW + SplitterWidth / 2 - 0.5, 0, 1, h));
-            ctx.DrawImage(page, new Rect(left, 0, pageW, pageH));
+            // A control is drawn without its margin, so the page is moved in by it.
+            ctx.DrawImage(page, new Rect(left + (settings ? 0 : _page.Margin.Left), settings ? 0 : _page.Margin.Top, pageW, pageH));
         }
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path) ?? ".");
         bitmap.Save(path, new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
@@ -1476,10 +1559,10 @@ internal sealed partial class MainWindow : Window, IDragHost
         var suggested = "New layout";
         for (int i = 2; NameTaken(suggested, null); i++) suggested = $"New layout {i}";
         if (await Dialogs.NewLayoutAsync(this, source.Name, _store.Settings.Layouts.Select(l => l.Name), suggested) is not { } r) return;
-        var layout = _engine.CreateLayout(r.Name, r.Start);
+        var layout = _engine.CreateLayout(r.Name, r.Start, out var full);
         SetNote(r.Start switch
         {
-            Engine.LayoutStart.CurrentPositions => $"\"{layout.Name}\" created from your current EVE client positions. It isn't active until you apply it.",
+            Engine.LayoutStart.CurrentPositions => $"\"{layout.Name}\" created from your current EVE client positions. It isn't active until you apply it." + _engine.NotSavedNote(full),
             Engine.LayoutStart.Empty => $"\"{layout.Name}\" created empty. Drag characters onto monitors to give them spots.",
             _ => $"\"{layout.Name}\" created as a copy of \"{source.Name}\". It isn't active until you apply it.",
         });
@@ -1495,6 +1578,8 @@ internal sealed partial class MainWindow : Window, IDragHost
             return;
         }
         _engine.RenameLayout(layout, name);
+        // KDE lists the hotkey under the layout's name.
+        if (layout.Hotkey != null) _app.RestoreHotkeys();
         SetNote($"Layout renamed to \"{name}\".");
     }
 
@@ -1507,15 +1592,16 @@ internal sealed partial class MainWindow : Window, IDragHost
         }
         if (!await Dialogs.ConfirmAsync(this, $"Delete the layout \"{layout.Name}\"?")) return;
         bool wasActive = layout == _engine.ActiveLayout;
+        _app.ReleaseHotkey(layout);
         _engine.DeleteLayout(layout);
         SetNote(wasActive
             ? $"\"{layout.Name}\" deleted. \"{_engine.ActiveLayout.Name}\" is now the active layout."
             : $"\"{layout.Name}\" deleted.");
     }
 
-    private void OnHotkeyCaptured(HotkeyAction action, HotkeyBox box, Key key, KeyModifiers mods)
+    private void OnHotkeyCaptured(HotkeyId id, HotkeyBox box, Key key, KeyModifiers mods)
     {
-        var current = _app.SavedHotkey(action);
+        var current = _app.HotkeyBook.Saved(id);
         var currentText = current?.Display ?? "Not set";
         void Back(string? note)
         {
@@ -1537,19 +1623,18 @@ internal sealed partial class MainWindow : Window, IDragHost
                 Back("That key can't be used for the hotkey. Try a letter, number, or function key.");
                 return;
         }
-        // The two hotkeys can't share a combination.
-        var other = action == HotkeyAction.CycleStack ? HotkeyAction.Reapply : HotkeyAction.CycleStack;
-        if (_app.SavedHotkey(other) is { } taken && taken.Key == setting!.Key && taken.Modifiers == setting.Modifiers)
+        // No two hotkeys can share a combination.
+        if (_app.HotkeyBook.TakenBy(setting!, except: id) is { } other)
         {
-            Back($"{setting.Display} is already the {HotkeyName(other)} hotkey. Try a different combination.");
+            Back($"{setting!.Display} is already the {_app.HotkeyBook.Name(other)} hotkey. Try a different combination.");
             return;
         }
-        if (_app.TrySetHotkey(action, setting))
+        if (_app.TrySetHotkey(id, setting))
         {
             box.StopRecording(setting!.Display);
             _app.RestoreHotkeys();
-            SetNote($"{HotkeyName(action)} hotkey set to {setting.Display}.");
-            RefreshStackInfo();
+            SetNote($"{_app.HotkeyBook.Name(id)} hotkey set to {setting.Display}.");
+            HotkeysChanged();
         }
         else
         {

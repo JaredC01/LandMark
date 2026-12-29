@@ -5,7 +5,7 @@
 
 <p align="center"><img src="docs/images/main-window.png" width="820" alt="LandMark's main window with a PvP Layout: three monitors, a stack of two characters, and the character list"></p>
 
-LandMark remembers where each of your characters' EVE windows belongs and puts it there every time that character logs in. Save as many layouts as you like (a PvP Layout, a Mining Layout, a Trade Hub Layout) and switch between them with a simple click, a hotkey, or a [Macro Deck 3](https://github.com/Macro-Deck-App/Macro-Deck) plugin button.
+LandMark remembers where each of your characters' EVE windows belongs and puts it there every time that character logs in. Save as many layouts as you like (a PvP Layout, a Mining Layout, a Trade Hub Layout) and switch between them with a simple click, a hotkey of its own, or a [Macro Deck 3](https://github.com/Macro-Deck-App/Macro-Deck) plugin button.
 
 ## Who it's for
 
@@ -13,9 +13,9 @@ LandMark is built first for multiboxers who spread their clients across **two or
 
 ## What it does
 
-- **Layouts** – Drag characters onto your monitors: corners give quarters, edges give halves, the center gives full screen. Or click **Save Client Positions** to keep where your windows are right now. Each layout is saved and applied with a simple click.
+- **Layouts** – Drag characters onto your monitors: corners give quarters, edges give halves, the center gives full screen. Or click **Save Client Positions** to keep where your windows are right now. Each layout is saved and applied with a simple click, or its own hotkey.
 - **Placement on login** – When a character logs in, its window moves to its spot in the active layout. Pause it any time from the tray.
-- **Stacks** – Put several characters on the same spot and switch between them with the **Cycle Stacked Clients** hotkey, in the order you choose. A bubble shows who you just switched to, and clients behind it show a bubble when they change systems (on by default, with a setting to turn it off).
+- **Stacks** – Put several characters on the same spot and switch between them with the **Cycle Stacked Clients** hotkey, in the order you choose. Everyone's name shows along the top, always in the same place, while you switch or all the time, and says when a client behind changes systems. Stacks side by side on one monitor can cycle together.
 - **Nicknames** – Give each character a nickname ("Scout", "Logi") to show in your layouts, in stack tags and alerts, and in the tray, for example while recording without showing character names.
 - **Show All / Hide All** – Bring every client to the front or tuck them all away, with per-layout choices for who's included.
 - **Client audio** (optional) – Set each client's balance (left ear, both or right) and pitch by the monitor it's on, per character, or per character in each layout, so you can tell by ear which client is taking fire or warping. Mute a character, or make background clients quieter or silent.
@@ -52,7 +52,7 @@ For several clients across several displays, use **Fixed Window**: it fills a di
 
 ## Is it allowed?
 
-LandMark only does what you could do by hand with your mouse. It moves, shows and hides windows through the operating system, and it never touches the game: it doesn't read EVE's memory or files, send keystrokes or clicks to a client, or broadcast input. Combat alerts read the combat log text files that EVE writes for you in your Documents folder; nothing is sent anywhere. Third-party tools are used at your own risk under the rules of Fenris Creations (EVE Online's developer, formerly CCP Games), and LandMark isn't made or endorsed by Fenris Creations.
+LandMark only does what you could do by hand with your mouse. It moves, shows and hides windows through the operating system, and it never touches the game: it doesn't read EVE's memory or files, send keystrokes or clicks to a client, or broadcast input. Combat alerts read the combat log text files that EVE writes for you in your Documents folder; nothing from them is sent anywhere. Third-party tools are used at your own risk under the rules of Fenris Creations (EVE Online's developer, formerly CCP Games), and LandMark isn't made or endorsed by Fenris Creations.
 
 ## Download
 
@@ -79,7 +79,7 @@ Open `LandMark-<version>.dmg` and drag LandMark to Applications. The app isn't n
 3. LandMark asks for **Accessibility** permission, which macOS requires before one app can move another's windows. Turn LandMark on in **System Settings › Privacy & Security › Accessibility**.
 4. The first time you turn on client audio, macOS asks for **System Audio Recording** permission.
 
-After installing a newer version, allow Accessibility again (remove LandMark from that list and add it back): macOS treats each unsigned build as a new app.
+After installing a newer version, allow Accessibility again: macOS treats each unsigned build as a new app. If you installed it by hand, remove LandMark from that list first, then add it back.
 
 ### Linux
 
@@ -104,7 +104,13 @@ cd LandMark-<version>-linux-x64
 ./install.sh
 ```
 
-Either way, LandMark installs for your account only, with no sudo. The installer asks whether to add a desktop shortcut, start LandMark when you log in, and start it now, then adds LandMark to your application menu. To update, do the same again; your layouts and settings are kept. To remove LandMark, run `~/.local/share/LandMark/install.sh --uninstall`.
+Either way, LandMark installs for your account only, with no sudo. The installer asks whether to add a desktop shortcut, start LandMark when you log in, and start it now, then adds LandMark to your application menu. To update, use **Settings › About** or do the same again; your layouts and settings are kept. To remove LandMark, run `~/.local/share/LandMark/install.sh --uninstall`.
+
+## Updates
+
+LandMark checks for a newer version when it starts and once a day, and never pops up about it: a line appears in its tray menu and window, and **Settings › About** downloads and installs it when you say so. Downloads are signed, and one that isn't signed by LandMark's developer is deleted. Versions before 0.7.0 don't have this yet, so install 0.7.0 by hand once.
+
+The check is the only time LandMark uses the network. It contacts only GitHub (`api.github.com`, `github.com` and its download servers) to read the newest release, and sends nothing about you, your computer or your characters. To turn it off, untick **Check for updates automatically**.
 
 ## Quick start
 
@@ -128,7 +134,7 @@ Use these for your own shortcuts, scripts or button decks, with or without Macro
 | `--pause` / `--resume` / `--toggle-pause` | Pauses or resumes auto-placement. |
 | `--show-all` / `--hide-all` / `--toggle-clients` | Show All or Hide All (included characters only). Toggle hides when every client is in front; otherwise it shows. |
 | `--cycle-stack` | Cycle Stacked Clients, like the hotkey. |
-| `--hide-stack` | Hides the stack of the client you're in (or that client alone if it isn't stacked); with no client focused, the stack or client under the mouse pointer. Included characters only. Show All or Reapply brings them back. |
+| `--hide-stack` | Hides the stack of the client you're in (or that client alone if it isn't stacked); with no client focused, the stack or client under the mouse pointer. Stacks that cycle together are hidden together. Included characters only. Show All or Reapply brings them back. |
 
 To run one, put the option after LandMark's command:
 

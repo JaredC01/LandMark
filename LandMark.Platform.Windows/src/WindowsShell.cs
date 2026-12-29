@@ -21,7 +21,7 @@ public sealed class WindowsShell : IAppShell
 
     public event Action? DisplaysChanged;
     public event Action? WorkAreaChanged;
-    public event Action<HotkeyAction>? HotkeyPressed;
+    public event Action<HotkeyId>? HotkeyPressed;
     public event Action<string?>? NotificationActivated;
 
     public WindowsShell()
@@ -84,9 +84,8 @@ public sealed class WindowsShell : IAppShell
                     WorkAreaChanged?.Invoke();
                     break;
                 case (uint)Native.WM_HOTKEY:
-                    // wParam is the ID it was registered with, which is the HotkeyAction value.
-                    if (Enum.IsDefined(typeof(HotkeyAction), (int)(long)wParam))
-                        HotkeyPressed?.Invoke((HotkeyAction)(int)(long)wParam);
+                    // wParam is the ID it was registered with, which is the HotkeyId's number.
+                    if (_hotkeys.Contains((int)(long)wParam)) HotkeyPressed?.Invoke(new HotkeyId((int)(long)wParam));
                     break;
             }
         }
@@ -136,18 +135,24 @@ public sealed class WindowsShell : IAppShell
 
     // ───────────────────────────── Hotkey ─────────────────────────────
 
-    public bool SetHotkey(HotkeyAction action, HotkeySetting? hotkey)
+    /// <summary>The IDs registered now.</summary>
+    private readonly HashSet<int> _hotkeys = [];
+
+    public bool SetHotkey(HotkeyId id, HotkeySetting? hotkey, string name)
     {
         if (_hwnd == IntPtr.Zero) return hotkey == null;
-        Native.UnregisterHotKey(_hwnd, (int)action);
+        if (_hotkeys.Remove(id.Value)) Native.UnregisterHotKey(_hwnd, id.Value);
         if (hotkey == null) return true;
-        return Native.RegisterHotKey(_hwnd, (int)action, hotkey.Modifiers | Native.MOD_NOREPEAT, hotkey.Key);
+        if (!Native.RegisterHotKey(_hwnd, id.Value, hotkey.Modifiers | Native.MOD_NOREPEAT, hotkey.Key)) return false;
+        _hotkeys.Add(id.Value);
+        return true;
     }
 
     public void SuspendHotkeys()
     {
         if (_hwnd == IntPtr.Zero) return;
-        foreach (var a in Enum.GetValues<HotkeyAction>()) Native.UnregisterHotKey(_hwnd, (int)a);
+        foreach (int id in _hotkeys) Native.UnregisterHotKey(_hwnd, id);
+        _hotkeys.Clear();
     }
 
     // ───────────────────────────── Notifications ─────────────────────────────

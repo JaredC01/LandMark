@@ -96,6 +96,9 @@ internal sealed class KWinBridge : IDisposable
     /// <summary>The displays changed, on the UI thread.</summary>
     public event Action? ScreensChanged;
 
+    /// <summary>The script was loaded again and has forgotten everything it was told, on the UI thread.</summary>
+    public event Action? Reloaded;
+
     /// <summary>True once KWin answered.</summary>
     public bool Connected { get; private set; }
 
@@ -146,7 +149,10 @@ internal sealed class KWinBridge : IDisposable
 
     // ───────────────────────────── Commands ─────────────────────────────
 
-    /// <summary>Queues a command for the script. With <paramref name="replaceOp"/>, an unsent command of that op is dropped first.</summary>
+    /// <summary>
+    /// Queues a command for the script. With <paramref name="replaceOp"/>, an unsent command of that op is dropped first,
+    /// if nothing it would have done is lost (<see cref="FocusCommands.Replaces"/>).
+    /// </summary>
     public void Send(JsonObject command, bool replaceOp = false)
     {
         lock (_lock)
@@ -154,7 +160,7 @@ internal sealed class KWinBridge : IDisposable
             if (replaceOp)
             {
                 string op = (string)command["op"]!;
-                _queue.RemoveAll(c => (string?)c["op"] == op && c["q"] == null);
+                _queue.RemoveAll(c => (string?)c["op"] == op && c["q"] == null && FocusCommands.Replaces(command, c));
             }
             _queue.Add(command);
             FlushLocked();
@@ -162,7 +168,9 @@ internal sealed class KWinBridge : IDisposable
     }
 
     /// <summary>Sends a command that answers with a result, and waits for it (null on timeout).</summary>
-    public JsonNode? Query(JsonObject command, int timeoutMs = 400)
+    public JsonNode? Query(JsonObject command) => Task.Run(() => QueryAsync(command)).Result;
+
+    private async Task<JsonNode?> QueryAsync(JsonObject command, int timeoutMs = 400)
     {
         if (!Connected || _disposed) return null;
         var tcs = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -174,15 +182,17 @@ internal sealed class KWinBridge : IDisposable
         }
         command["q"] = q;
         Send(command);
-        bool done = tcs.Task.Wait(timeoutMs);
-        lock (_lock) _queries.Remove(q);
-        return done ? tcs.Task.Result : null;
+        try { return await tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs)).ConfigureAwait(false); }
+        catch (TimeoutException) { return null; }
+        finally { lock (_lock) _queries.Remove(q); }
     }
 
     /// <summary>Reads the whole state again (windows, screens, focus, pointer). False if KWin didn't answer.</summary>
-    public bool Refresh()
+    public bool Refresh() => Refreshed(Query(new JsonObject { ["op"] = "state" }));
+
+    private bool Refreshed(JsonNode? answer)
     {
-        if (Query(new JsonObject { ["op"] = "state" }) is not JsonObject r || r["state"] is not JsonObject s) return false;
+        if (answer is not JsonObject r || r["state"] is not JsonObject s) return false;
         ApplyState(s, fromHello: false);
         return true;
     }
@@ -191,6 +201,18 @@ internal sealed class KWinBridge : IDisposable
     {
         if (!Refresh()) return null;
         lock (_lock) return _cursor;
+    }
+
+    /// <summary><see cref="Cursor"/> without waiting for KWin. <paramref name="then"/> runs on the UI thread.</summary>
+    public void CursorSoon(Action<(double X, double Y)?> then)
+    {
+        _ = QueryAsync(new JsonObject { ["op"] = "state" }).ContinueWith(t => _post(() =>
+        {
+            (double X, double Y)? at = null;
+            if (t.IsCompletedSuccessfully && Refreshed(t.Result))
+                lock (_lock) at = _cursor;
+            then(at);
+        }), TaskScheduler.Default);
     }
 
     private void FlushLocked()
@@ -416,8 +438,10 @@ internal sealed class KWinBridge : IDisposable
         }
         if (fromHello)
         {
+            bool again = Connected;
             Connected = true;
             _hello.TrySetResult();
+            if (again) _post(() => Reloaded?.Invoke());
         }
         if (screensChanged && !fromHello) _post(() => ScreensChanged?.Invoke());
     }

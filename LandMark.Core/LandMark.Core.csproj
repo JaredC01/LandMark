@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Checks" />
+    <InternalsVisibleTo Include="LandMark" />
     <!-- Audio format. Keep in step with NAudio.Wasapi on Windows. -->
     <PackageReference Include="NAudio.Core" Version="2.4.0" />
   </ItemGroup>

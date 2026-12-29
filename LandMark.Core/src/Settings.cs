@@ -12,8 +12,6 @@ public enum AppearanceMode { System, Light, Dark }
 public enum LayoutSort { Alphabetical, Custom }
 /// <summary>How the character list is ordered: by name, grouped by monitor (stacks in stack order), or running first.</summary>
 public enum CharacterSort { Alphabetical, ByMonitor, Running }
-/// <summary>What a global hotkey does.</summary>
-public enum HotkeyAction { Reapply = 1, CycleStack = 2 }
 /// <summary>Which ear a client is heard in when client audio is on. Left and Right are fully one-ear.</summary>
 public enum AudioSide { Left, Center, Right }
 /// <summary>Where each client's side came from before 0.6.0 (read from older settings files only).</summary>
@@ -76,10 +74,17 @@ public sealed class Layout
     /// ordering hint: who is in a stack comes from <see cref="Spots"/>; anyone missing here goes after, by name.
     /// </summary>
     public Dictionary<string, List<string>> StackOrder { get; set; } = new();
+    /// <summary>
+    /// Monitors (by ID) whose side-by-side stacks Cycle Stacked Clients moves on together, so clients with the same
+    /// number are in front at the same time. The others cycle each stack on its own.
+    /// </summary>
+    public List<string> CycleTogether { get; set; } = new();
     /// <summary>Per Layout balance by character. Missing means the character's Per Character balance.</summary>
     public Dictionary<string, AudioSide> Balance { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Per Layout pitch by character, in semitones. Missing means the character's Per Character pitch.</summary>
     public Dictionary<string, int> Pitch { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Applies this layout from anywhere. Off until set; a copy of the layout starts without one.</summary>
+    public HotkeySetting? Hotkey { get; set; }
 }
 
 /// <summary>A monitor LandMark has seen, remembered so a disconnected one can still be shown.</summary>
@@ -116,10 +121,14 @@ public sealed class AppSettings
     public HotkeySetting? ReapplyHotkey { get; set; }
     /// <summary>Cycle stacked clients: brings the next client in a stack to the front. Off until set.</summary>
     public HotkeySetting? CycleHotkey { get; set; }
+    /// <summary>When the names of a stack's clients show over it.</summary>
+    public StackNamesMode StackNames { get; set; } = StackNamesMode.WhileSwitching;
     /// <summary>Order of the character list.</summary>
     public CharacterSort CharacterSort { get; set; } = CharacterSort.Alphabetical;
     public bool StartWithWindows { get; set; } = true;
     public bool NotifyNewCharacters { get; set; } = true;
+    /// <summary>Look for a newer LandMark at start and once a day. Nothing is downloaded until asked for.</summary>
+    public bool CheckForUpdates { get; set; } = true;
     /// <summary>Put clients back if EVE moves them after a restore or a Windowed / Fixed Window mode change.</summary>
     public bool RestoreGuard { get; set; } = true;
     public bool RestoreMinimizedOnApply { get; set; } = true;
@@ -169,6 +178,15 @@ public sealed class AppSettings
 
     /// <summary>Combat alerts: a border around a client while the game log shows it under attack (off by default).</summary>
     public CombatAlertSettings CombatAlerts { get; set; } = new();
+}
+
+/// <summary>Settings › General › Hotkeys › Stack Names. A combat alert shows them either way.</summary>
+public enum StackNamesMode
+{
+    /// <summary>For a moment after each Cycle Stacked Clients press (not over Windowed clients: their title bar has the name).</summary>
+    WhileSwitching,
+    /// <summary>All the time, unless another app covers them.</summary>
+    Always,
 }
 
 public enum CombatFlash { Off, Slow, Normal, Fast }
@@ -370,6 +388,14 @@ public sealed class SettingsStore
         }
     }
 
+    /// <summary>A hotkey from the file: none without a combination, and never without a text to show.</summary>
+    private static HotkeySetting? Usable(HotkeySetting? h)
+    {
+        if (h == null || (h.Key == 0 && h.Modifiers == 0)) return null;
+        if (string.IsNullOrWhiteSpace(h.Display)) h.Display = "Saved hotkey";
+        return h;
+    }
+
     private void Normalize()
     {
         var s = Settings;
@@ -385,6 +411,8 @@ public sealed class SettingsStore
             layout.StackOrder = (layout.StackOrder ?? new())
                 .Where(pair => pair.Value != null)
                 .ToDictionary(pair => pair.Key, pair => pair.Value.Where(n => !string.IsNullOrWhiteSpace(n)).ToList());
+            layout.Hotkey = Usable(layout.Hotkey);
+            layout.CycleTogether = (layout.CycleTogether ?? []).Where(id => !string.IsNullOrEmpty(id)).Distinct().ToList();
             layout.IgnoreShowAll = (layout.IgnoreShowAll ?? new List<string>())
                 .Where(n => !string.IsNullOrWhiteSpace(n))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -405,6 +433,8 @@ public sealed class SettingsStore
                 if (!string.IsNullOrWhiteSpace(kv.Key)) pitch[kv.Key] = Math.Clamp(kv.Value, -12, 12);
             layout.Pitch = pitch;
         }
+        s.ReapplyHotkey = Usable(s.ReapplyHotkey);
+        s.CycleHotkey = Usable(s.CycleHotkey);
         foreach (var m in s.Monitors) m.Pitch = Math.Clamp(m.Pitch, -12, 12);
         var modes = new Dictionary<string, ClientMode>(StringComparer.OrdinalIgnoreCase);
         foreach (var kv in s.LastModes ?? new Dictionary<string, ClientMode>())
@@ -429,6 +459,7 @@ public sealed class SettingsStore
             }
         s.Nicknames = nicks;
         s.AudioQuieterDb = double.IsFinite(s.AudioQuieterDb) && s.AudioQuieterDb <= -1 ? Math.Max(s.AudioQuieterDb, -30) : -12;
+        if (!Enum.IsDefined(s.StackNames)) s.StackNames = StackNamesMode.WhileSwitching;
         if (!Enum.IsDefined(s.BackgroundAudio)) s.BackgroundAudio = BackgroundAudio.Standard;
         if (!Enum.IsDefined(s.BalanceMode)) s.BalanceMode = AudioMode.Off;
         if (!Enum.IsDefined(s.PitchMode)) s.PitchMode = AudioMode.Off;

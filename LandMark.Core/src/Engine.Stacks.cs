@@ -25,9 +25,16 @@ public sealed partial class Engine
         _ => 3,
     };
 
+    /// <summary>The most characters a monitor can hold, over all of its spots.</summary>
+    public const int MaxPerMonitor = 12;
+
+    /// <summary>The note for a drop that was turned away: the spot is full, or else the monitor is.</summary>
+    public string FullNote(int monitorNumber, string monitorId, Zone zone) =>
+        StackFullNote(monitorNumber, StackMembers(ViewedLayout, monitorId, zone).Count >= MaxStackFor(zone) ? zone : Zone.Full);
+
     /// <summary>The note for a drop a full spot turned away.</summary>
     public static string StackFullNote(int monitorNumber, Zone zone) => zone == Zone.Full
-        ? $"Monitor {monitorNumber} is full: a monitor holds up to {MaxStackFor(zone)} characters."
+        ? $"Monitor {monitorNumber} is full: a monitor holds up to {MaxPerMonitor} characters."
         : $"The {SpotName(zone)} of monitor {monitorNumber} is full: it holds up to {MaxStackFor(zone)} characters.";
 
     /// <summary>"left half", "top-left quarter" (lowercase, for sentences); "full screen" for Full.</summary>
@@ -83,6 +90,41 @@ public sealed partial class Engine
 
     public bool HasStacks(Layout layout) => Stacks(layout).Any();
 
+    /// <summary>A monitor's side-by-side stacks (on halves or quarters, reading order) when it has two or more; otherwise none.</summary>
+    public IReadOnlyList<(Zone Zone, IReadOnlyList<string> Members)> SplitStacks(Layout layout, string monitorId)
+    {
+        var split = Stacks(layout).Where(s => s.MonitorId == monitorId && s.Zone != Zone.Full)
+            .OrderBy(s => System.Numerics.BitOperations.TrailingZeroCount(ZoneMask(s.Zone)))
+            .Select(s => (s.Zone, s.Members)).ToList();
+        return split.Count > 1 ? split : [];
+    }
+
+    /// <summary>Whether Cycle Stacked Clients moves a monitor's side-by-side stacks on together (it needs two or more).</summary>
+    public bool CyclesTogether(Layout layout, string monitorId) =>
+        layout.CycleTogether.Contains(monitorId) && SplitStacks(layout, monitorId).Count > 0;
+
+    /// <summary>The monitor header's Cycle together / Cycle separately button (viewed layout).</summary>
+    public void SetCycleTogether(string monitorId, bool on)
+    {
+        var list = ViewedLayout.CycleTogether;
+        if (on == list.Contains(monitorId)) return;
+        if (on) list.Add(monitorId);
+        else list.RemoveAll(id => id == monitorId);
+        if (ViewedLayout == ActiveLayout)
+        {
+            _lastCycle = default;
+            if (!on) Uncover(monitorId);
+        }
+        _store.Save();
+        Changed?.Invoke();
+    }
+
+    /// <summary>Drops a monitor's dark covers.</summary>
+    private void Uncover(string monitorId)
+    {
+        foreach (var key in _covered.Keys.Where(k => k.StartsWith(monitorId + "|", StringComparison.Ordinal)).ToList()) _covered.Remove(key);
+    }
+
     /// <summary>The stack a character is in (front first), or null if nobody else shares its spot.</summary>
     public IReadOnlyList<string>? StackFor(Layout layout, string name)
     {
@@ -120,6 +162,13 @@ public sealed partial class Engine
                      .Where(x => x.Zone != null).Select(x => (x.MonitorId, x.Zone!.Value)).Distinct())
             used[StackKey(monitorId, zone)] = StackMembers(layout, monitorId, zone).ToList();
         layout.StackOrder = used;
+        // A spot that stopped being one of its monitor's stacks starts afresh if it becomes one again.
+        if (layout == ActiveLayout && _covered.Count > 0)
+        {
+            var split = layout.Spots.Values.Select(s => s.MonitorId).Distinct()
+                .SelectMany(id => SplitStacks(layout, id).Select(s => StackKey(id, s.Zone))).ToHashSet();
+            foreach (var key in _covered.Keys.Where(k => !split.Contains(k)).ToList()) _covered.Remove(key);
+        }
     }
 
     /// <summary>
@@ -166,9 +215,21 @@ public sealed partial class Engine
         return zone == Zone.Full ? $"monitor {number}" : $"monitor {number}, {SpotName(zone)}";
     }
 
-    /// <summary>Raise order for <see cref="BringAllToFront"/>: unstacked clients first, then each stack from the back, its front client last.</summary>
-    private int RaiseRank(TrackedClient c, bool stackOneInFront)
+    /// <summary>
+    /// How much of its monitor a client's spot takes (1: all of it, or no spot). Where spots overlap, the smaller one
+    /// goes in front: a stack too big for the space left stays Full behind the client that was dropped there.
+    /// </summary>
+    private double SpotShare(TrackedClient c)
     {
+        if (c.Character is not { } name || SpotFor(name) is not { } spot) return 1;
+        if (StackZone(name, spot) is { } zone) return Quarters(ZoneMask(zone)) / 4.0;
+        return spot.Exact is { } e && MonitorById(spot.MonitorId) is { } mon ? Math.Min(1, e.Width * (double)e.Height / (mon.Bounds.Width * (double)mon.Bounds.Height)) : 1;
+    }
+
+    /// <summary>Raise order for <see cref="BringAllToFront"/>, among clients whose spots are as big: unstacked clients first, then each stack from the back, its front client last (<paramref name="used"/>, if it's in this one).</summary>
+    private int RaiseRank(TrackedClient c, bool stackOneInFront, TrackedClient? used)
+    {
+        if (c == used) return 2000;
         if (c.Character == null || StackFor(ActiveLayout, c.Character) is not { } members || StackKeyFor(ActiveLayout, c.Character) is not { } key)
             return 0;
         var front = stackOneInFront ? FirstRunning(members) : (_stackFront.TryGetValue(key, out var f) ? f : FirstRunning(members));
@@ -186,50 +247,56 @@ public sealed partial class Engine
     private void ResetStackFronts()
     {
         _stackFront.Clear();
+        ForgetCycle();
         foreach (var (monitorId, zone, members) in Stacks(ActiveLayout))
             if (FirstRunning(members) is { } front) _stackFront[StackKey(monitorId, zone)] = front;
     }
 
-    /// <summary>
-    /// For combat alerts: the running clients of the stack a client is in (active layout), in cycle order starting
-    /// with the Active one (the one in front), so index 1 is "1 away". Null when the client isn't in a stack with
-    /// another running client.
-    /// </summary>
-    public IReadOnlyList<(nint Handle, string Name)>? StackRun(nint handle)
+    /// <summary>Before Show All and Apply Layout bring clients forward: a press that's still at it has nothing more to say.</summary>
+    private void EndPress()
     {
-        if (!_clients.TryGetValue(handle, out var c) || c.Character is not { } name) return null;
-        var layout = ActiveLayout;
-        if (StackFor(layout, name) is not { } members || StackKeyFor(layout, name) is not { } key) return null;
-        var running = members.Select(n => (Name: n, Client: StackClient(n)))
-            .Where(x => x.Client != null).Select(x => (x.Client!.Handle, x.Name)).ToList();
-        if (running.Count < 2) return null;
-        int start = 0;
-        if (_stackFront.TryGetValue(key, out var front))
-            start = Math.Max(0, running.FindIndex(r => string.Equals(r.Name, front, StringComparison.OrdinalIgnoreCase)));
-        return running.Skip(start).Concat(running.Take(start)).ToList();
+        _restRestores.Clear();   // those clients come back now
+        _pointerAsked = new();
+        _os.EndFocusSoon();
+        PressEnded?.Invoke(null);
+    }
+
+    /// <summary>The next Cycle Stacked Clients press starts from what's in front, not from the press before it.</summary>
+    private void ForgetCycle()
+    {
+        _covered.Clear();
+        _lastCycle = default;
     }
 
     /// <summary>The tracked client with keyboard focus, if focus is in an EVE client.</summary>
     private TrackedClient? FocusedClient()
     {
         uint pid = _os.ForegroundProcessId();
-        return pid == 0 ? null : _clients.Values.FirstOrDefault(c => c.Pid == pid && _os.Exists(c.Handle));
+        return pid == 0 ? null : _clients.Values.FirstOrDefault(c => c.Pid == pid);
     }
 
-    /// <summary>Remembers a stacked client the user clicked into as that stack's front (run from the poll).</summary>
-    private void NoteStackFront()
+    /// <summary>
+    /// Remembers a stacked client the user clicked into as that stack's front (run from the poll, and when another
+    /// window comes to the front). Not right after Cycle Stacked Clients: focus may still be on the client before it.
+    /// True if that changed anything.
+    /// </summary>
+    public bool NoteStackFront()
     {
-        if (FocusedClient() is not { Character: { } name }) return;
-        if (StackKeyFor(ActiveLayout, name) is { } key) _stackFront[key] = name;
+        if (RecentCycle || FocusedClient() is not { Character: { } name } || StackKeyFor(ActiveLayout, name) is not { } key) return false;
+        bool changed = _covered.Remove(key) || !_stackFront.TryGetValue(key, out var old) || !string.Equals(old, name, StringComparison.OrdinalIgnoreCase);
+        _stackFront[key] = name;
+        return changed;
     }
 
     /// <summary>
     /// The stack under the mouse pointer: of the stacks on the monitor it's over, the smallest spot that contains it
     /// (so a quarter wins over a half, and a half over Full).
     /// </summary>
-    private (string MonitorId, Zone Zone)? StackUnderPointer(Layout layout)
+    private (string MonitorId, Zone Zone)? StackUnderPointer(Layout layout) => StackAt(layout, _os.CursorPosition());
+
+    private (string MonitorId, Zone Zone)? StackAt(Layout layout, Point? pointer)
     {
-        if (_os.CursorPosition() is not { } p || Monitors.FirstOrDefault(m => m.Bounds.Contains(p)) is not { } mon) return null;
+        if (pointer is not { } p || Monitors.FirstOrDefault(m => m.Bounds.Contains(p)) is not { } mon) return null;
         return Stacks(layout)
             .Where(s => s.MonitorId == mon.Id && ZoneRect(mon.Bounds, s.Zone).Contains(p))
             .OrderBy(s => ZoneRect(mon.Bounds, s.Zone).Width * (long)ZoneRect(mon.Bounds, s.Zone).Height)
@@ -237,8 +304,14 @@ public sealed partial class Engine
             .FirstOrDefault();
     }
 
-    /// <summary>Cycle stacked clients brought this client (window, character) to the front of its stack.</summary>
-    public event Action<nint, string>? StackCycled;
+    /// <summary>Cycle Stacked Clients picked these clients; the platform brings them forward right after this returns.</summary>
+    public event Action<StackSwitch>? StackCycled;
+
+    /// <summary>
+    /// A press that may not be carried out yet no longer will be: names and covers needn't wait for it. With the clients
+    /// being hidden, or null when Show All or Apply Layout ended whatever there was.
+    /// </summary>
+    public event Action<IReadOnlyCollection<nint>?>? PressEnded;
 
     /// <summary>
     /// Cycle stacked clients: in the stack holding the focused EVE client (or, failing that, the stack under the
@@ -247,15 +320,27 @@ public sealed partial class Engine
     /// </summary>
     public string CycleStack()
     {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
+        BringAllToFrontNow();
         var layout = ActiveLayout;
-        (string MonitorId, Zone Zone)? target = null;
         var focused = FocusedClient();
         if (focused?.Character is { } fc && StackFor(layout, fc) != null && layout.Spots.TryGetValue(fc, out var fs) && StackZone(fc, fs) is { } fz)
-            target = (fs.MonitorId, fz);
-        else
-            target = StackUnderPointer(layout);
+            return CycleStack(layout, (fs.MonitorId, fz), focused);
+        if (!_os.PointerIsRemote) return CycleStack(layout, StackUnderPointer(layout), focused);
+        // The answer comes a moment later. Something newer (hiding clients, applying a layout) calls the press off.
+        var asked = _pointerAsked;
+        _os.PointerSoon(p =>
+        {
+            if (asked == _pointerAsked) CycleStack(ActiveLayout, StackAt(ActiveLayout, p), FocusedClient());
+        });
+        return "Cycle Stacked Clients: cycling the stack under the mouse pointer.";
+    }
 
+    /// <summary>Replaced when presses still waiting for the pointer's position don't count any more.</summary>
+    private object _pointerAsked = new();
+
+    private string CycleStack(Layout layout, (string MonitorId, Zone Zone)? target, TrackedClient? focused)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         string message;
         if (target is not { } t)
         {
@@ -263,6 +348,8 @@ public sealed partial class Engine
             Status?.Invoke(message, false);
             return message;
         }
+
+        if (t.Zone != Zone.Full && CyclesTogether(layout, t.MonitorId)) return CycleTogetherNow(layout, t.MonitorId, t.Zone, focused);
 
         var key = StackKey(t.MonitorId, t.Zone);
         var members = StackMembers(layout, t.MonitorId, t.Zone);
@@ -277,7 +364,7 @@ public sealed partial class Engine
 
         // Right after a press on this stack, step on from the client it brought forward: the OS may not report the
         // new focus yet when presses come quickly.
-        bool recent = _lastCycle.Key == key && (DateTime.UtcNow - _lastCycle.At).TotalMilliseconds < 1500;
+        bool recent = _lastCycle.Key == key && RecentCycle;
         string? current = recent && _stackFront.TryGetValue(key, out var last) ? last
             : focused?.Character is { } f && IndexOf(members, f) >= 0 ? f
             : _stackFront.TryGetValue(key, out var front) ? front : null;
@@ -301,23 +388,14 @@ public sealed partial class Engine
 
         _stackFront[key] = next;
         _lastCycle = (key, DateTime.UtcNow);
-        StackCycled?.Invoke(client.Handle, next);
+        StackCycled?.Invoke(new StackSwitch(client.Handle, [client.Handle]));
         long picked = sw.ElapsedMilliseconds;
-        if (_os.IsMinimized(client.Handle))
-        {
-            _os.Restore(client.Handle);
-            client.Minimized = false;
-            Delay(350, () =>
-            {
-                if (!_clients.ContainsKey(client.Handle)) return;
-                if (!_os.Focus(client.Handle)) _os.Raise(client.Handle);
-            });
-        }
-        else
-        {
-            // Focus brings the window to the front by itself. On Windows it runs off the UI thread, newest press wins.
-            _os.FocusSoon(client.Handle);
-        }
+        bool wasMinimized = client.Minimized;
+        // Focus brings the window to the front by itself, restoring it first if it's minimized. It runs off the UI
+        // thread, newest press wins.
+        _os.FocusSoon(client.Handle, []);
+        // A hidden stack is being brought back: get the rest of it ready behind this client, so the next press is instant.
+        if (wasMinimized) RestoreRestSoon(layout, t.MonitorId, t.Zone, client);
         long switched = sw.ElapsedMilliseconds;
         message = $"{placeTitle}: {next} in front ({IndexOf(members, next) + 1} of {members.Count}).";
         // No window refresh here: nothing in the window changes, and a refresh rebuilds every row.
@@ -325,5 +403,85 @@ public sealed partial class Engine
         if (sw.ElapsedMilliseconds > 20)
             Log.Write($"Cycle: {next} took {sw.ElapsedMilliseconds} ms on the UI thread (choose {picked}, focus {switched - picked}, note {sw.ElapsedMilliseconds - switched}).");
         return message;
+    }
+
+    /// <summary>A press is bringing back a stack's minimized <paramref name="front"/>: the rest of the stack follows a moment later.</summary>
+    private void RestoreRestSoon(Layout layout, string monitorId, Zone zone, TrackedClient front)
+    {
+        NoteRestoring(front);
+        var request = _restRestores[StackKey(monitorId, zone)] = new object();
+        Delay(RestStackRestoreMs, () => RestoreRestOfStack(request, layout, monitorId, zone, attemptsLeft: 4));
+    }
+
+    /// <summary>How long after a press the rest of a hidden stack is restored: the client in front goes first.</summary>
+    private const int RestStackRestoreMs = 300;
+
+    /// <summary>The newest waiting request per stack key: a later press replaces it, and hiding a stack's clients drops its own.</summary>
+    private readonly Dictionary<string, object> _restRestores = new();
+
+    /// <summary>Clients Cycle Stacked Clients asked to restore and that may not have answered yet, and until when that counts.</summary>
+    private readonly Dictionary<nint, DateTime> _restoring = new();
+
+    private void NoteRestoring(TrackedClient c) => _restoring[c.Handle] = DateTime.UtcNow + RestoringFor;
+
+    private static readonly TimeSpan RestoringFor = TimeSpan.FromSeconds(3.5);
+
+    /// <summary>The OS says a client was minimized or came back. Just after it was asked to come back, that can still be about the hide or the restore before.</summary>
+    private void NoteAnswered(TrackedClient c)
+    {
+        if (_restoring.TryGetValue(c.Handle, out var until) && until - DateTime.UtcNow < RestoringFor - TimeSpan.FromSeconds(0.7)) _restoring.Remove(c.Handle);
+    }
+
+    /// <summary>Whether hiding a client would do something: it's showing, or it's minimized but on its way back.</summary>
+    private bool ShowingOrRestoring(TrackedClient c) =>
+        !_os.IsMinimized(c.Handle) || (_restoring.TryGetValue(c.Handle, out var until) && DateTime.UtcNow < until);
+
+    /// <summary>
+    /// Hides clients. The newest request wins, so a Cycle Stacked Clients press that's still restoring clients is
+    /// called off: nothing it asked for shows up, or takes focus, after the user hid them. <paramref name="wanted"/> is
+    /// everyone that should be hidden now: one that already looks minimized may still be asked to come back.
+    /// </summary>
+    private void HideClients(IReadOnlyList<TrackedClient> clients, IReadOnlyList<TrackedClient> wanted)
+    {
+        foreach (var key in wanted.Select(c => c.Character is { } n ? StackKeyFor(ActiveLayout, n) : null)) if (key != null) _restRestores.Remove(key);
+        if (_toFront is { } waiting) waiting.Then = null;
+        _pointerAsked = new();
+        _os.CancelFocusSoon(wanted.Select(c => c.Handle).ToList());
+        foreach (var c in clients)
+        {
+            _restoring.Remove(c.Handle);
+            if (c.Character is { } name && SpotFor(name) is { } spot) Uncover(spot.MonitorId);
+            _os.Minimize(c.Handle, ResolveMode(c));
+            c.Minimized = true;
+        }
+        if (clients.Count > 0) _os.HidingDone();
+        PressEnded?.Invoke(wanted.Select(c => c.Handle).ToList());
+    }
+
+    /// <summary>
+    /// Restores a stack's other minimized clients behind the one in front. Leaves out skipped clients (they're left as
+    /// they are, like in Show All) and any not known to be Windowed or Fixed Window (forcing exclusive Fullscreen to
+    /// restore can freeze it). Waits a little longer while the front client itself is still restoring.
+    /// </summary>
+    private void RestoreRestOfStack(object request, Layout layout, string monitorId, Zone zone, int attemptsLeft)
+    {
+        var key = StackKey(monitorId, zone);
+        if (!_restRestores.TryGetValue(key, out var newest) || newest != request) return;
+        var members = StackMembers(layout, monitorId, zone);
+        bool valid = layout == ActiveLayout && _stackFront.TryGetValue(key, out var name) && IndexOf(members, name) >= 0;
+        if (valid && StackClient(_stackFront[key]) is { } waiting && _os.Exists(waiting.Handle) && _os.IsMinimized(waiting.Handle) && attemptsLeft > 0)
+        {
+            Delay(RestStackRestoreMs, () => RestoreRestOfStack(request, layout, monitorId, zone, attemptsLeft - 1));
+            return;
+        }
+        _restRestores.Remove(key);
+        if (!valid || StackClient(_stackFront[key]) is not { } front || !_os.Exists(front.Handle) || _os.IsMinimized(front.Handle)) return;
+        foreach (var member in members)
+            if (StackClient(member) is { } c && c != front && _os.Exists(c.Handle) && _os.IsMinimized(c.Handle) && FollowsShowAll(c)
+                && ResolveMode(c) is ClientMode.Windowed or ClientMode.FixedWindow)
+            {
+                NoteRestoring(c);
+                _os.RestoreBehind(c.Handle, front.Handle);
+            }
     }
 }

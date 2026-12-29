@@ -5,11 +5,12 @@ namespace LandMark;
 public sealed partial class Engine
 {
     /// <summary>Saves where the running EVE clients are on screen right now into the viewed layout.</summary>
-    public int Capture() => Capture(ViewedLayout);
+    public int Capture() => Capture(ViewedLayout, out _);
 
-    public int Capture(Layout layout)
+    /// <param name="full">Characters that keep the spot they had (or none), because the place they're in is full.</param>
+    public int Capture(Layout layout, out List<string> full)
     {
-        int n = 0;
+        var captured = new List<(string Name, Spot Spot)>();
         foreach (var c in _clients.Values)
         {
             if (c.Character == null || _os.IsMinimized(c.Handle)) continue;
@@ -19,7 +20,7 @@ public sealed partial class Engine
             var mon = MonitorContaining(Monitors, vis);
             if (mon == null) continue;
 
-            var spot = layout.Spots.TryGetValue(c.Character, out var old) ? old : new Spot();
+            var spot = layout.Spots.TryGetValue(c.Character, out var old) ? old.Clone() : new Spot();
             spot.MonitorId = mon.Id;
             spot.Exact = null;
             if (mode == ClientMode.Fullscreen || FillsDisplay(mode))
@@ -39,8 +40,15 @@ public sealed partial class Engine
                 if (S.CaptureMode == CaptureMode.ExactPosition)
                     spot.Exact = new ExactRect(vis.X - mon.Bounds.X, vis.Y - mon.Bounds.Y, vis.Width, vis.Height);
             }
-            layout.Spots[c.Character] = spot;
-            PendingNewCharacters.RemoveAll(p => string.Equals(p, c.Character, StringComparison.OrdinalIgnoreCase));
+            captured.Add((c.Character, spot));
+        }
+        full = OverTheLimit(layout, captured);
+        int n = 0;
+        foreach (var (name, spot) in captured)
+        {
+            if (full.Contains(name)) continue;
+            layout.Spots[name] = spot;
+            PendingNewCharacters.RemoveAll(p => string.Equals(p, name, StringComparison.OrdinalIgnoreCase));
             n++;
         }
         TidyStacks(layout);
@@ -48,6 +56,41 @@ public sealed partial class Engine
         Changed?.Invoke();
         return n;
     }
+
+    /// <summary>
+    /// Whose new spots don't fit (<see cref="MaxStackFor"/>, <see cref="MaxPerMonitor"/>). Whoever is already in that
+    /// spot stays, even in a layout that has more than fit. Someone turned away keeps the old spot, which can take
+    /// the room of another, so it starts over with every one found.
+    /// </summary>
+    private List<string> OverTheLimit(Layout layout, List<(string Name, Spot Spot)> captured)
+    {
+        var refused = new List<string>();
+        while (true)
+        {
+            var spots = layout.Spots.Where(kv => captured.All(c => !string.Equals(c.Name, kv.Key, StringComparison.OrdinalIgnoreCase)) || refused.Contains(kv.Key, StringComparer.OrdinalIgnoreCase))
+                .Select(kv => (Monitor: kv.Value.MonitorId, Zone: StackZone(kv.Key, kv.Value))).ToList();
+            var moving = captured.Where(c => !refused.Contains(c.Name)).Select(c => (c.Name, Monitor: c.Spot.MonitorId, Zone: StackZone(c.Name, c.Spot),
+                Old: layout.Spots.TryGetValue(c.Name, out var o) ? (o.MonitorId, Zone: StackZone(c.Name, o)) : default)).ToList();
+            string? over = null;
+            foreach (var m in moving.OrderBy(m => m.Old.MonitorId != m.Monitor ? 2 : m.Old.Zone != m.Zone ? 1 : 0))
+            {
+                bool sameMonitor = m.Old.MonitorId == m.Monitor, sameSpot = sameMonitor && m.Old.Zone == m.Zone;
+                if ((!sameMonitor && spots.Count(s => s.Monitor == m.Monitor) >= MaxPerMonitor)
+                    || (!sameSpot && m.Zone is { } zone && spots.Count(s => s.Monitor == m.Monitor && s.Zone == zone) >= MaxStackFor(zone)))
+                {
+                    over = m.Name;
+                    break;
+                }
+                spots.Add((m.Monitor, m.Zone));
+            }
+            if (over == null) return refused;
+            refused.Add(over);
+        }
+    }
+
+    /// <summary>" 2 clients weren't saved because…", or nothing.</summary>
+    public string NotSavedNote(IReadOnlyList<string> full) => full.Count == 0 ? ""
+        : $" Not saved, because the spot or monitor is full: {string.Join(", ", full.Select(S.DisplayName))}.";
 
     private static (Zone Zone, double Score) BestZone(Rectangle area, Rectangle r)
     {
@@ -83,30 +126,39 @@ public sealed partial class Engine
         var moved = new List<(string Name, Zone Zone)>();
         refused = new List<string>();
 
-        // A spot holds at most MaxStackFor(zone) characters. Characters already in that stack don't count twice.
+        // A spot holds at most MaxStackFor(zone) characters, and a monitor MaxPerMonitor over all its spots. Characters
+        // already there don't count twice.
         {
             var already = StackMembers(target, monitorId, zone);
-            var newcomers = dropped.Where(n => !already.Contains(n, StringComparer.OrdinalIgnoreCase)).ToList();
-            int room = MaxStackFor(zone) - already.Count;
-            if (newcomers.Count > room)
+            int inSpot = already.Count, onMonitor = target.Spots.Count(kv => kv.Value.MonitorId == monitorId);
+            foreach (var n in dropped.ToList())
             {
-                refused = newcomers.Skip(Math.Max(0, room)).ToList();
-                var drop = refused;
-                dropped.RemoveAll(n => drop.Contains(n, StringComparer.OrdinalIgnoreCase));
-                if (dropped.Count == 0) return moved;
+                if (already.Contains(n, StringComparer.OrdinalIgnoreCase)) continue;
+                bool here = target.Spots.TryGetValue(n, out var at) && at.MonitorId == monitorId;
+                if (inSpot >= MaxStackFor(zone) || (!here && onMonitor >= MaxPerMonitor))
+                {
+                    refused.Add(n);
+                    dropped.Remove(n);
+                    continue;
+                }
+                inSpot++;
+                if (!here) onMonitor++;
             }
+            if (dropped.Count == 0) return moved;
         }
         var stackBefore = StackMembers(target, monitorId, zone).ToList();
 
-        foreach (var kv in target.Spots)
+        // Everyone in a spot moves together, and only to a spot that holds them all: a stack too big for what's left
+        // stays where it is, behind the new one.
+        var others = target.Spots.Where(kv => !dropped.Contains(kv.Key, StringComparer.OrdinalIgnoreCase)
+                                              && kv.Value.MonitorId == monitorId && kv.Value.Exact == null).ToList();
+        foreach (var group in others.GroupBy(kv => kv.Value.Zone).ToList())
         {
-            if (dropped.Contains(kv.Key, StringComparer.OrdinalIgnoreCase)) continue;
-            var other = kv.Value;
-            if (other.MonitorId != monitorId || other.Exact != null) continue;
-            var newZone = MakeRoom(other.Zone, zone);
-            if (newZone != other.Zone)
+            var newZone = MakeRoom(group.Key, zone);
+            if (newZone == group.Key || others.Count(kv => kv.Value.Zone == newZone) + group.Count() > MaxStackFor(newZone)) continue;
+            foreach (var kv in group)
             {
-                other.Zone = newZone;
+                kv.Value.Zone = newZone;
                 moved.Add((kv.Key, newZone));
             }
         }

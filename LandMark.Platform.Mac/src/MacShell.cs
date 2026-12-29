@@ -17,13 +17,13 @@ public sealed unsafe class MacShell : IAppShell
     private bool _displayCallback;
     private int _displayChangePending;
     private nint _hotkeyHandler;
-    /// <summary>Carbon hotkey refs by action; the EventHotKeyID's Id is the HotkeyAction value.</summary>
-    private readonly Dictionary<HotkeyAction, nint> _hotkeyRefs = new();
+    /// <summary>Carbon hotkey refs by hotkey; the EventHotKeyID's Id is the HotkeyId's number.</summary>
+    private readonly Dictionary<HotkeyId, nint> _hotkeyRefs = new();
     private bool _disposed;
 
     public event Action? DisplaysChanged;
     public event Action? WorkAreaChanged;
-    public event Action<HotkeyAction>? HotkeyPressed;
+    public event Action<HotkeyId>? HotkeyPressed;
 
     /// <summary>Raised when a native notification (or its Assign button) is clicked; osascript ones can't report clicks.</summary>
     public event Action<string?>? NotificationActivated;
@@ -125,22 +125,22 @@ public sealed unsafe class MacShell : IAppShell
     // ───────────────────────────── Hotkey ─────────────────────────────
 
     /// <summary>
-    /// Registers the reapply hotkey with Carbon's RegisterEventHotKey. <see cref="HotkeySetting.Modifiers"/>
+    /// Registers a hotkey with Carbon's RegisterEventHotKey. <see cref="HotkeySetting.Modifiers"/>
     /// is a Carbon modifier mask (cmdKey 0x100, shiftKey 0x200, optionKey 0x800, controlKey 0x1000) and
     /// <see cref="HotkeySetting.Key"/> a kVK virtual key code.
     /// </summary>
-    public bool SetHotkey(HotkeyAction action, HotkeySetting? hotkey)
+    public bool SetHotkey(HotkeyId hotkeyId, HotkeySetting? hotkey, string name)
     {
         try
         {
-            Unregister(action);
+            Unregister(hotkeyId);
             if (hotkey == null) return true;
             if (!InstallHandler()) return false;
-            var id = new EventHotKeyID { Signature = HotkeySignature, Id = (uint)action };
+            var id = new EventHotKeyID { Signature = HotkeySignature, Id = (uint)hotkeyId.Value };
             int e = RegisterEventHotKey(hotkey.Key, hotkey.Modifiers, id, GetApplicationEventTarget(), 0, out var hotkeyRef);
             if (e == 0)
             {
-                _hotkeyRefs[action] = hotkeyRef;
+                _hotkeyRefs[hotkeyId] = hotkeyRef;
                 return true;
             }
             Log.Write($"Couldn't register the hotkey {hotkey.Display} (OSStatus {e}{(e == -9878 ? ", already in use" : "")}).");
@@ -165,9 +165,9 @@ public sealed unsafe class MacShell : IAppShell
         }
     }
 
-    private void Unregister(HotkeyAction action)
+    private void Unregister(HotkeyId hotkeyId)
     {
-        if (!_hotkeyRefs.Remove(action, out var hotkeyRef) || hotkeyRef == 0) return;
+        if (!_hotkeyRefs.Remove(hotkeyId, out var hotkeyRef) || hotkeyRef == 0) return;
         UnregisterEventHotKey(hotkeyRef);
     }
 
@@ -189,11 +189,11 @@ public sealed unsafe class MacShell : IAppShell
         {
             EventHotKeyID id;
             if (GetEventParameter(evt, kEventParamDirectObject, typeEventHotKeyID, out _, (nuint)sizeof(EventHotKeyID), out _, &id) != 0
-                || id.Signature != HotkeySignature || !Enum.IsDefined(typeof(HotkeyAction), (int)id.Id))
+                || id.Signature != HotkeySignature)
                 return eventNotHandledErr;
-            var action = (HotkeyAction)(int)id.Id;
+            var pressed = new HotkeyId((int)id.Id);
             if (GCHandle.FromIntPtr(userData).Target is MacShell shell && !shell._disposed)
-                OnMain(() => shell.HotkeyPressed?.Invoke(action));
+                OnMain(() => shell.HotkeyPressed?.Invoke(pressed));
             return 0;
         }
         catch (Exception ex)

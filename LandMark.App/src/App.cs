@@ -9,6 +9,7 @@ using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using LandMark.Platform;
+using LandMark.Updates;
 
 namespace LandMark;
 
@@ -37,6 +38,7 @@ internal sealed class App : Application
     public LandMark.Audio.AudioService Audio { get; private set; } = null!;
     public LandMark.Combat.CombatService Combat { get; private set; } = null!;
     public CombatOverlays Overlays { get; private set; } = null!;
+    public UpdateService Updates { get; private set; } = null!;
     public WindowIcon? WindowIcon { get; private set; }
 
     /// <summary>True once the system has switched between light and dark since LandMark started.</summary>
@@ -140,7 +142,10 @@ internal sealed class App : Application
             Windows = PlatformFactory.CreateWindows();
             Shell = PlatformFactory.CreateShell();
         }
-        _engine = new Engine(_store, Windows, new AvaloniaScheduler());
+        _engine = new Engine(_store, Windows, new AvaloniaScheduler())
+        {
+            OwnWindowShowing = () => _window is { IsVisible: true } w && w.WindowState != WindowState.Minimized,
+        };
         _engine.Changed += () =>
         {
             _window?.RequestRefresh();
@@ -151,10 +156,12 @@ internal sealed class App : Application
 
         Shell.DisplaysChanged += _engine.OnDisplayChanged;
         Shell.WorkAreaChanged += _engine.OnWorkAreaChanged;
-        Shell.HotkeyPressed += action =>
+        _hotkeys = new HotkeyBook(_store);
+        Shell.HotkeyPressed += id =>
         {
-            if (action == HotkeyAction.CycleStack) _engine.CycleStack();
-            else _engine.ApplyLayout();
+            if (id == HotkeyId.CycleStack) _engine.CycleStack();
+            else if (id == HotkeyId.Reapply) _engine.ApplyLayout();
+            else if (_hotkeys.LayoutOf(id) is { } layout) _engine.LoadLayout(layout.Name);
         };
         Shell.NotificationActivated += name =>
         {
@@ -179,13 +186,12 @@ internal sealed class App : Application
         Shell.SetStartAtLogin(_store.Settings.StartWithWindows);
         // Hotkey text saved by an older version (the Mac's ⌃⇧ symbols, "Right" without "Arrow"): today's words.
         bool hotkeysRenamed = false;
-        foreach (var h in new[] { _store.Settings.ReapplyHotkey, _store.Settings.CycleHotkey })
-            if (h != null && Hotkeys.Modernize(h.Display) is var text && text != h.Display) { h.Display = text; hotkeysRenamed = true; }
+        foreach (var (_, h) in _hotkeys.All())
+            if (Hotkeys.Modernize(h.Display) is var text && text != h.Display) { h.Display = text; hotkeysRenamed = true; }
         if (hotkeysRenamed) _store.Save();
-        if (_store.Settings.ReapplyHotkey is { } hk && !Shell.SetHotkey(HotkeyAction.Reapply, hk))
-            OnStatus($"Your Reapply Layout hotkey ({hk.Display}) couldn't be registered because another app is using it.", true);
-        if (_store.Settings.CycleHotkey is { } ck && !Shell.SetHotkey(HotkeyAction.CycleStack, ck))
-            OnStatus($"Your Cycle Stacked Clients hotkey ({ck.Display}) couldn't be registered because another app is using it.", true);
+        foreach (var (id, hk) in _hotkeys.All())
+            if (!Shell.SetHotkey(id, hk, _hotkeys.Name(id)))
+                OnStatus($"Your {_hotkeys.Name(id)} hotkey ({hk.Display}) couldn't be registered because another app is using it.", true);
 
         // macOS asks once for Accessibility permission; the window shows a reminder until it's granted.
         Shell.HasWindowAccess(prompt: true);
@@ -205,6 +211,28 @@ internal sealed class App : Application
         Combat = new LandMark.Combat.CombatService(_store, _engine, Windows, new AvaloniaScheduler());
         Overlays = new CombatOverlays(Combat, Windows, _store, _engine);
         Combat.Start();
+        // Updates: looks for a newer LandMark at start and once a day; only ever a line in the menus.
+#if DEBUG
+        IUpdateSource releases = new LandMark.Demo.DemoReleases();
+        IUpdateInstaller installer = new LandMark.Demo.DemoInstaller();
+        string[]? keys = null;
+#elif UPDATE_REHEARSAL
+        IUpdateSource releases = new RehearsalReleases();
+        var installer = PlatformFactory.CreateUpdateInstaller();
+        var keys = RehearsalReleases.Keys;
+#else
+        string[]? keys = null;
+        IUpdateSource releases = new GitHubReleases();
+        var installer = PlatformFactory.CreateUpdateInstaller();
+#endif
+        Updates = new UpdateService(_store, new AvaloniaScheduler(), releases, installer, AppInfo.FullVersion, keys);
+        Updates.Changed += () =>
+        {
+            UpdateTray();
+            _window?.RefreshUpdates();
+        };
+        Updates.CloseRequested += () => ExitApp("installing an update");
+        Updates.Start();
         CreateTray();
         if (Mac) CreateAppMenu();
 
@@ -268,7 +296,7 @@ internal sealed class App : Application
         var menu = NativeMenu.GetMenu(this);
         if (menu == null) NativeMenu.SetMenu(this, menu = new NativeMenu());
         var about = new NativeMenuItem("About LandMark");
-        about.Click += (_, _) => ShowSettings(5);
+        about.Click += (_, _) => ShowSettings(AboutSection);
         var settings = new NativeMenuItem("Settings…") { Gesture = new Avalonia.Input.KeyGesture(Avalonia.Input.Key.OemComma, Avalonia.Input.KeyModifiers.Meta) };
         settings.Click += (_, _) => ShowSettings();
         menu.Items.Clear();
@@ -280,6 +308,23 @@ internal sealed class App : Application
         quit.Click += (_, _) => ExitApp("Quit LandMark in the app menu");
         menu.Items.Add(new NativeMenuItemSeparator());
         menu.Items.Add(quit);
+    }
+
+    /// <summary>Settings › About, where updates are.</summary>
+    public const int AboutSection = 5;
+
+    private Bitmap? _updateDot;
+
+    /// <summary>The blue dot beside Update Available.</summary>
+    private static Bitmap BlueDot()
+    {
+        var dot = new Avalonia.Controls.Shapes.Ellipse { Width = 16, Height = 16, Fill = Palette.AccentBorder };
+        var area = new Border { Width = 32, Height = 32, Child = dot };
+        area.Measure(new Size(32, 32));
+        area.Arrange(new Rect(0, 0, 32, 32));
+        var bitmap = new RenderTargetBitmap(new PixelSize(32, 32));
+        bitmap.Render(area);
+        return bitmap;
     }
 
     /// <summary>Opens LandMark's window on its Settings page.</summary>
@@ -308,7 +353,7 @@ internal sealed class App : Application
         _tray.ToolTipText = paused ? "LandMark (paused)" : $"LandMark: {AppInfo.Tagline}";
 
         var signature = $"{_store.Settings.ActiveLayout}|{paused}|{string.Join("|", _engine.OrderedLayouts().Select(l => l.Name))}"
-                        + $"|{string.Join("|", SkippedNames())}";
+                        + $"|{string.Join("|", SkippedNames())}|{(Updates.Offered ? Updates.Version : "")}";
         if (signature == _menuSignature) return;
         _menuSignature = signature;
         // Fill the same menu instead of assigning a new one: on macOS, Avalonia throws "The menu being
@@ -358,6 +403,13 @@ internal sealed class App : Application
         pause.IsChecked = _store.Settings.Paused;
         menu.Items.Add(pause);
         menu.Items.Add(new NativeMenuItemSeparator());
+        if (Updates.Offered)
+        {
+            var update = Item($"Update Available: v{Updates.Version}…", () => ShowSettings(AboutSection));
+            update.Icon = _updateDot ??= BlueDot();
+            menu.Items.Add(update);
+            menu.Items.Add(new NativeMenuItemSeparator());
+        }
         menu.Items.Add(Item("Quit", () => ExitApp($"Quit in the {(Mac ? "menu bar" : "tray")} menu")));
     }
 
@@ -379,6 +431,19 @@ internal sealed class App : Application
         var chosen = await Dialogs.CloseClientsAsync(_window is { IsVisible: true } w ? w : null, running, _store.Settings.DisplayName);
         if (chosen is { Count: > 0 }) _engine.CloseClients(chosen);
     }
+
+#if UPDATE_REHEARSAL
+    /// <summary>What pressing Check for Updates, Download Update and Install and Restart does.</summary>
+    private async Task RehearseUpdateAsync()
+    {
+        await Updates.CheckAsync();
+        Log.Write($"Rehearsal: {Updates.State}, {Updates.Version}.");
+        await Updates.DownloadAsync();
+        Log.Write($"Rehearsal: {Updates.State}.");
+        await Updates.InstallAsync();
+        Log.Write($"Rehearsal: {Updates.State}.");
+    }
+#endif
 
     private string SetPaused(bool paused)
     {
@@ -481,6 +546,10 @@ internal sealed class App : Application
                 var parts = (request.Layout ?? "").Split('|', 2);
                 message = parts.Length == 2 ? LandMark.Demo.DemoCombat.WriteLogLine(parts[0], parts[1]) : "Use \"Character|line\".";
                 break;
+            case "demo-update" when LandMark.Demo.DemoMode.Active:
+                // A state's name, e.g. "Ready" or "Available|hand" (a copy that's updated by hand).
+                message = LandMark.Demo.DemoReleases.Show(Updates, request.Layout ?? "");
+                break;
             case "demo-focus" when LandMark.Demo.DemoMode.Active:
                 message = Windows is LandMark.Demo.DemoPlatform dp && dp.FocusCharacter(request.Layout ?? "") ? $"Focused {request.Layout}." : "No such demo character.";
                 break;
@@ -514,6 +583,12 @@ internal sealed class App : Application
                 break;
             case "demo-combat" when LandMark.Demo.DemoMode.Active:
                 message = LandMark.Demo.DemoCombat.Snapshot(request.Layout ?? System.IO.Path.Combine(SettingsStore.Folder, "combat.png"), _store.Settings.CombatAlerts);
+                break;
+#endif
+#if UPDATE_REHEARSAL
+            case "rehearse-update":
+                _ = RehearseUpdateAsync();
+                message = "Rehearsing an update.";
                 break;
 #endif
             case "combat-test":
@@ -658,24 +733,26 @@ internal sealed class App : Application
 
     // ───────────────────────────── Hotkey ─────────────────────────────
 
-    /// <summary>The saved hotkey for an action, or null when it isn't set.</summary>
-    public HotkeySetting? SavedHotkey(HotkeyAction action) =>
-        action == HotkeyAction.CycleStack ? _store.Settings.CycleHotkey : _store.Settings.ReapplyHotkey;
+    private HotkeyBook _hotkeys = null!;
+
+    /// <summary>The saved hotkeys: Reapply Layout, Cycle Stacked Clients and each layout's own.</summary>
+    public HotkeyBook HotkeyBook => _hotkeys;
 
     /// <summary>Sets (or clears, with null) a hotkey and saves it. Returns false if another app owns it.</summary>
-    public bool TrySetHotkey(HotkeyAction action, HotkeySetting? hk)
+    public bool TrySetHotkey(HotkeyId id, HotkeySetting? hk)
     {
-        if (!Shell.SetHotkey(action, hk)) return false;
-        if (action == HotkeyAction.CycleStack) _store.Settings.CycleHotkey = hk;
-        else _store.Settings.ReapplyHotkey = hk;
-        _store.Save();
+        if (!Shell.SetHotkey(id, hk, _hotkeys.Name(id))) return false;
+        _hotkeys.Save(id, hk);
         return true;
     }
+
+    /// <summary>Lets go of a layout's hotkey before the layout is deleted.</summary>
+    public void ReleaseHotkey(Layout layout) => Shell.SetHotkey(_hotkeys.IdOf(layout), null, layout.Name);
 
     /// <summary>Registers every saved hotkey again (after recording, which releases them all).</summary>
     public void RestoreHotkeys()
     {
-        foreach (var a in Enum.GetValues<HotkeyAction>()) Shell.SetHotkey(a, SavedHotkey(a));
+        foreach (var (id, hk) in _hotkeys.All()) Shell.SetHotkey(id, hk, _hotkeys.Name(id));
     }
 
     // ───────────────────────────── Restart and exit ─────────────────────────────
@@ -715,6 +792,7 @@ internal sealed class App : Application
         {
             _channelCts.Cancel();
             _window?.Close();
+            Updates?.Dispose();
             // Puts every client back on the default output before anything else closes.
             Audio?.Dispose();
             Overlays?.Dispose();

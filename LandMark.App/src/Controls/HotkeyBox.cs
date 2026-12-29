@@ -128,6 +128,9 @@ internal sealed class HotkeyBox : Border
         if (was) RecordingChanged?.Invoke(false);
     }
 
+    /// <summary>Ends a recording without a key, as Cancel does. Does nothing when not recording.</summary>
+    public void CancelRecording() => Cancel();
+
     private void Cancel()
     {
         if (!Recording) return;

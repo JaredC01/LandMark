@@ -9,7 +9,8 @@ namespace LandMark.Controls;
 
 /// <summary>
 /// The layout list on the left of the window (replaces the tab strip). One row per layout, in the shared order
-/// (A–Z or custom). The viewed layout is a blue row; the active one has a green bar and an "Active" label.
+/// (A–Z or custom). The viewed layout is a blue row; the active one has a green bar and an "Active" label. A
+/// layout with its own hotkey shows it in a gray bubble under its name.
 /// Click views, Enter (or the ⋮ menu's Apply layout) applies, ↑ / ↓ move, ⋮ or right-click opens the row menu. In Custom
 /// order, rows can be dragged into place. A filter box appears from <see cref="FilterFrom"/> layouts.
 /// </summary>
@@ -18,6 +19,8 @@ internal sealed class LayoutList : Border
     /// <summary>The filter box shows once there are this many layouts.</summary>
     public const int FilterFrom = 8;
     private const double RowHeight = 30;
+    /// <summary>A row with a hotkey bubble on its second line.</summary>
+    private const double TallRowHeight = 48;
     private const double RowGap = 1;
     private const double DragThreshold = 4;
 
@@ -30,6 +33,8 @@ internal sealed class LayoutList : Border
     private readonly TextBlock _count = new();
     private readonly Border _settingsItem = new();
     private readonly TextBlock _settingsText = new() { Text = "⚙  Settings", VerticalAlignment = VerticalAlignment.Center };
+    private readonly Border _updateItem = new() { IsVisible = false };
+    private readonly TextBlock _updateText = new() { FontSize = Palette.FontSize - 1, Foreground = Palette.AccentText, Opacity = 0.8 };
     private bool _settingsOpen;
 
     private IReadOnlyList<Layout> _layouts = [];
@@ -56,6 +61,18 @@ internal sealed class LayoutList : Border
     public event Action<Layout, int>? MoveRequested;
     /// <summary>⚙ Settings (at the foot of the list) was clicked.</summary>
     public event Action? SettingsRequested;
+    /// <summary>The Update Available row (above ⚙ Settings) was clicked.</summary>
+    public event Action? UpdateRequested;
+
+    /// <summary>The newer LandMark to show above ⚙ Settings, such as 0.8.0, or null for no row.</summary>
+    public string? Update
+    {
+        set
+        {
+            _updateItem.IsVisible = value != null;
+            _updateText.Text = $"LandMark v{value}";
+        }
+    }
 
     /// <summary>
     /// True while the Settings page is showing: ⚙ Settings is highlighted and no layout row is (the active
@@ -143,8 +160,20 @@ internal sealed class LayoutList : Border
         };
         ToolTip.SetTip(_settingsItem, "Appearance, hotkey, layouts & windows, client audio, and version info.");
         UpdateSettingsItem(hover: false);
-        var bottom = new StackPanel { Children = { new Border { Height = 1, Background = Palette.Border, Margin = new Thickness(2, 6, 2, 0) }, _settingsItem, footer } };
-        bottom.Children[1].Margin = new Thickness(0, 6, 0, 0);
+        _updateItem.Background = Palette.AccentFill;
+        _updateItem.BorderBrush = Palette.AccentBorder;
+        _updateItem.BorderThickness = new Thickness(1);
+        _updateItem.CornerRadius = new CornerRadius(Draw.ControlRadius);
+        _updateItem.Padding = new Thickness(11, 5);
+        _updateItem.Margin = new Thickness(0, 6, 0, 0);
+        _updateItem.Cursor = Draw.Hand;
+        _updateItem.Child = new StackPanel
+        {
+            Children = { new TextBlock { Text = "Update Available", FontWeight = FontWeight.SemiBold, Foreground = Palette.AccentText }, _updateText },
+        };
+        _updateItem.PointerPressed += (_, e) => { e.Handled = true; UpdateRequested?.Invoke(); };
+        var bottom = new StackPanel { Children = { new Border { Height = 1, Background = Palette.Border, Margin = new Thickness(2, 6, 2, 0) }, _updateItem, _settingsItem, footer } };
+        _settingsItem.Margin = new Thickness(0, 6, 0, 0);
         footer.Margin = new Thickness(0, 6, 0, 0);
 
         var dock = new DockPanel();
@@ -206,6 +235,8 @@ internal sealed class LayoutList : Border
 
     // ───────────────────────────── Rows ─────────────────────────────
 
+    private static double HeightOf(Layout layout) => layout.Hotkey == null ? RowHeight : TallRowHeight;
+
     private Control MakeRow(Layout layout)
     {
         bool viewed = !_settingsOpen && ReferenceEquals(layout, _viewed);
@@ -245,6 +276,24 @@ internal sealed class LayoutList : Border
             grid.Children.Add(tag);
         }
 
+        // Its hotkey, on a second line under the name (user, 2026-12-28: gray, with Active staying on the right).
+        if (layout.Hotkey is { } hotkey)
+        {
+            grid.RowDefinitions = new RowDefinitions("Auto,Auto");
+            var keys = new Border
+            {
+                Background = Palette.NeutralTag,
+                CornerRadius = new CornerRadius(Draw.ControlRadius),
+                Padding = new Thickness(6, 1),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Child = new TextBlock { Text = hotkey.Display, FontSize = Palette.FontSize * 0.86, TextTrimming = TextTrimming.CharacterEllipsis },
+            };
+            Grid.SetRow(keys, 1);
+            Grid.SetColumn(keys, 1);
+            Grid.SetColumnSpan(keys, 3);
+            grid.Children.Add(keys);
+        }
+
         // The menu button: ⋮ in a 24 × 24 square. The transparent background makes the whole square clickable
         // (a bare TextBlock only takes clicks on the drawn dots), and it highlights on hover.
         var more = new Border
@@ -269,7 +318,7 @@ internal sealed class LayoutList : Border
         };
         more.PointerEntered += (_, _) => more.Background = Palette.HoverFill;
         more.PointerExited += (_, _) => more.Background = Brushes.Transparent;
-        ToolTip.SetTip(more, "Apply, rename, duplicate or delete");
+        ToolTip.SetTip(more, "Apply, hotkey, rename, duplicate or delete");
         Grid.SetColumn(more, 3);
         grid.Children.Add(more);
 
@@ -287,7 +336,7 @@ internal sealed class LayoutList : Border
         var idle = viewed ? Palette.AccentFill : Brushes.Transparent;
         var row = new Border
         {
-            Height = RowHeight,
+            Height = HeightOf(layout),
             CornerRadius = new CornerRadius(Draw.ControlRadius),
             Padding = new Thickness(12, 0, 2, 0),
             Background = idle,
@@ -350,11 +399,18 @@ internal sealed class LayoutList : Border
         }
 
         // Drop position: before the row whose middle is below the pointer.
-        double pitch = RowHeight + RowGap;
-        _dropIndex = Math.Clamp((int)Math.Floor((p.Y + pitch / 2) / pitch), 0, _shown.Count);
+        double top = 0;
+        _dropIndex = 0;
+        foreach (var shown in _shown)
+        {
+            double height = HeightOf(shown) + RowGap;
+            if (p.Y < top + height / 2) break;
+            top += height;
+            _dropIndex++;
+        }
         _dropLine.Width = Math.Max(0, _rows.Bounds.Width - 4);
         Canvas.SetLeft(_dropLine, 2);
-        Canvas.SetTop(_dropLine, Math.Max(0, _dropIndex * pitch - 1.5));
+        Canvas.SetTop(_dropLine, Math.Max(0, top - 1.5));
         _dropLine.IsVisible = true;
     }
 

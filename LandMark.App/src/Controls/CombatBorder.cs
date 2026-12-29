@@ -5,14 +5,8 @@ using LandMark.Combat;
 
 namespace LandMark.Controls;
 
-/// <summary>
-/// A character tag in a stack's alert: "Mining Alt · 1 away". <paramref name="Lit"/> is the character's top effect,
-/// whose color fills the tag at all times (null: dark); <paramref name="Effects"/> are its effect names to show after
-/// it; <paramref name="Dim"/> fades the tag and those names together while it isn't its turn. <paramref name="Jump"/>
-/// is a recent system change ("→ Perimeter" or "Jita → Perimeter"), drawn as a white bubble after the effects; a
-/// character with only a system change gets a white tag too.
-/// </summary>
-internal sealed record CombatTag(string Text, CombatEffect? Lit, IReadOnlyList<CombatEffect> Effects, bool Dim, string? Jump = null, bool White = false);
+/// <summary>The tag of an attacked client that isn't stacked: its name in white, then its effects' names.</summary>
+internal sealed record CombatTag(string Text, IReadOnlyList<CombatEffect> Effects);
 
 /// <summary>
 /// Draws a combat-alert border: one effect per edge and one as brackets on the corners, as the user's layout
@@ -39,8 +33,14 @@ internal sealed class CombatBorder : Control
     public double RestOpacity { get; set; } = 0.62;
     /// <summary>Names along the top, in this order.</summary>
     public IReadOnlyList<CombatEffect> Names { get; set; } = Array.Empty<CombatEffect>();
-    /// <summary>A stack's character tags along the top (instead of <see cref="Names"/>).</summary>
+    /// <summary>The client's name tag and its effects along the top (instead of <see cref="Names"/>).</summary>
     public IReadOnlyList<CombatTag> Tags { get; set; } = Array.Empty<CombatTag>();
+    /// <summary>A stack's clients along the top (instead of <see cref="Tags"/> and <see cref="Names"/>).</summary>
+    public IReadOnlyList<StackColumn> Columns { get; set; } = Array.Empty<StackColumn>();
+    /// <summary>Draw the names of <see cref="Columns"/>. Off where another window has them.</summary>
+    public bool ShowNames { get; set; } = true;
+    /// <summary>Draw the alerts of <see cref="Columns"/>.</summary>
+    public bool ShowAlerts { get; set; } = true;
     public (string Title, string Detail)? Caption { get; set; }
     /// <summary>Map mode: the name of each edge drawn inside it, in its color.</summary>
     public bool MapLabels { get; set; }
@@ -68,7 +68,7 @@ internal sealed class CombatBorder : Control
         double t = Math.Max(1, BorderPx / s);
         if (Zones.IsEmpty)
         {
-            // Nothing attacking anyone, but a stacked character changed systems: just its tags, no border.
+            // Nothing attacking anyone: just a stack's names, or a system change under them.
             DrawNames(ctx, s, t);
             DrawCaption(ctx, s);
             return;
@@ -187,91 +187,71 @@ internal sealed class CombatBorder : Control
         return d.MinBy(x => x.Item2).Item1;
     }
 
-    private static readonly IBrush TagBack = new SolidColorBrush(Color.Parse("#E60B0D12"));
-    private static readonly IPen TagEdge = new Pen(new SolidColorBrush(Color.Parse("#30FFFFFF")), 1);
-
     /// <summary>Dark text on light colors, white on dark ones.</summary>
-    private static IBrush TextOn(Color c) => 0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B > 150 ? TagText : Brushes.White;
+    public static IBrush TextOn(Color c) => 0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B > 150 ? TagText : Brushes.White;
 
-    /// <summary>A stack's tags in one centered row: each character tag (dark, or lit in its effect's color), then its effect names.</summary>
+    /// <summary>A client's tags in one centered row; one that doesn't fit goes on the next line.</summary>
     private void DrawTags(DrawingContext ctx, double t)
     {
-        double size = 13, padX = 8, padY = 4, gap = 6, groupGap = 14, lineGap = 6, radius = 4;
-        // One group per character: its tag, its effect names, then its system change. A group that doesn't fit on
-        // the line wraps onto the next one as a whole, so nothing is cut off on a narrow client.
-        var groups = new List<List<(FormattedText Ft, IBrush Fill, bool Edge, double Opacity)>>();
+        double size = 13, padX = 8, padY = 4, gap = 6, radius = Draw.ControlRadius;
+        var items = new List<(FormattedText Ft, IBrush Fill)>();
         foreach (var tag in Tags)
         {
-            var g = new List<(FormattedText, IBrush, bool, double)>();
-            double opacity = tag.Dim ? 0.35 : 1;
-            if (tag.Lit is { } e)
-            {
-                var c = ColorOf(e);
-                g.Add((Draw.Text(tag.Text, size, TextOn(c), bold: true), new SolidColorBrush(c), false, opacity));
-            }
-            else if (tag.Jump != null || tag.White) g.Add((Draw.Text(tag.Text, size, TagText, bold: true), Brushes.White, false, opacity));
-            else g.Add((Draw.Text(tag.Text, size, Brushes.White, bold: true), TagBack, true, opacity));
+            items.Add((Draw.Text(tag.Text, size, TagText, bold: true), Brushes.White));
             foreach (var fx in tag.Effects)
             {
                 var c = ColorOf(fx);
-                g.Add((Draw.Text(CombatEffects.Tag(fx), size, TextOn(c), bold: true), new SolidColorBrush(c), false, opacity));
+                items.Add((Draw.Text(CombatEffects.Tag(fx), size, TextOn(c), bold: true), new SolidColorBrush(c)));
             }
-            // A system change stays at full strength; it doesn't take turns.
-            if (tag.Jump != null) g.Add((Draw.Text(tag.Jump, size, TagText, bold: true), Brushes.White, false, 1));
-            groups.Add(g);
         }
-
-        double GroupWidth(List<(FormattedText Ft, IBrush Fill, bool Edge, double Opacity)> g) =>
-            g.Sum(i => i.Ft.Width + 2 * padX) + gap * (g.Count - 1);
-        double room = Math.Max(100, Bounds.Width - 2 * (t + 8));
-        var lines = new List<List<List<(FormattedText Ft, IBrush Fill, bool Edge, double Opacity)>>>();
-        var line = new List<List<(FormattedText Ft, IBrush Fill, bool Edge, double Opacity)>>();
-        double lineW = 0;
-        foreach (var g in groups)
+        double room = Math.Max(100, Bounds.Width - 2 * (t + 8)), y = TagTop(t);
+        for (int start = 0; start < items.Count;)
         {
-            double w = GroupWidth(g);
-            if (line.Count > 0 && lineW + groupGap + w > room)
+            int end = start;
+            double w = 0;
+            while (end < items.Count && (end == start || w + gap + items[end].Ft.Width + 2 * padX <= room))
             {
-                lines.Add(line);
-                line = new();
-                lineW = 0;
+                w += (end > start ? gap : 0) + items[end].Ft.Width + 2 * padX;
+                end++;
             }
-            lineW += (line.Count > 0 ? groupGap : 0) + w;
-            line.Add(g);
-        }
-        if (line.Count > 0) lines.Add(line);
-
-        double y = TagTop(t);
-        foreach (var l in lines)
-        {
-            double total = l.Sum(GroupWidth) + groupGap * (l.Count - 1);
-            double x = (Bounds.Width - total) / 2, lineH = 0;
-            for (int gi = 0; gi < l.Count; gi++)
+            double x = (Bounds.Width - w) / 2, lineH = 0;
+            for (; start < end; start++)
             {
-                if (gi > 0) x += groupGap;
-                for (int ii = 0; ii < l[gi].Count; ii++)
-                {
-                    var (ft, fill, edge, opacity) = l[gi][ii];
-                    if (ii > 0) x += gap;
-                    var r = new Rect(x, y, ft.Width + 2 * padX, ft.Height + 2 * padY);
-                    using (ctx.PushOpacity(opacity))
-                    {
-                        ctx.DrawRectangle(fill, edge ? TagEdge : null, new RoundedRect(r, radius));
-                        ctx.DrawText(ft, new Point(x + padX, y + padY));
-                    }
-                    x += r.Width;
-                    lineH = Math.Max(lineH, r.Height);
-                }
+                var (ft, fill) = items[start];
+                var r = new Rect(x, y, ft.Width + 2 * padX, ft.Height + 2 * padY);
+                ctx.DrawRectangle(fill, null, new RoundedRect(r, radius));
+                ctx.DrawText(ft, new Point(x + padX, y + padY));
+                x += r.Width + gap;
+                lineH = r.Height;
             }
-            y += lineH + lineGap;
+            y += lineH + 6;
         }
     }
 
     /// <summary>Where the row of tags or names starts: just inside the border, or just below the title bar.</summary>
     private double TagTop(double t) => Math.Max(t, TitleBar) + 8;
 
+    /// <summary>The same, for a window that isn't open yet (<paramref name="scale"/>: device pixels per unit).</summary>
+    public double RowTop(double scale) => TagTop(Math.Max(1, BorderPx / scale));
+
+    /// <summary>The part of this control a stack's names take up (<see cref="Columns"/>).</summary>
+    public Rect RowBounds
+    {
+        get
+        {
+            var places = StackRow.Place(Columns, Bounds.Width, RowTop(Scale));
+            return places.Count == 0 ? default : places[0].Union(places[^1]);
+        }
+    }
+
     private void DrawNames(DrawingContext ctx, double s, double t)
     {
+        if (Columns.Count > 0)
+        {
+            if (ShowNames) StackRow.DrawNames(ctx, Columns, Bounds.Width, TagTop(t));
+            if (ShowAlerts) StackRow.DrawAlerts(ctx, Columns, Bounds.Width, TagTop(t), ColorOf);
+            return;
+        }
         if (Tags.Count > 0)
         {
             DrawTags(ctx, t);

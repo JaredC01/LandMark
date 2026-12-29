@@ -24,6 +24,7 @@ public sealed class LinuxPlatform : IWindowPlatform
     private readonly Dictionary<nint, string> _ids = new();
     private readonly Dictionary<nint, (Rectangle Rect, DateTime Until)> _pending = new();
     private long _nextHandle;
+    private readonly WindowModes _modes = new();
 
     /// <summary>Descriptions of other apps' windows found covering a client, by the (negative) handle given to them.</summary>
     private readonly Dictionary<nint, string> _others = new();
@@ -37,6 +38,7 @@ public sealed class LinuxPlatform : IWindowPlatform
     {
         _bridge.WindowChanged += OnWindowChanged;
         _bridge.WindowGone += OnWindowGone;
+        _bridge.Reloaded += OnReloaded;
         _bridge.Start(post);
     }
 
@@ -86,6 +88,7 @@ public sealed class LinuxPlatform : IWindowPlatform
             _ids.Remove(h);
             _pending.Remove(h);
         }
+        _modes.Forget(h);
         Raise(h, WindowEvent.Destroyed);
     }
 
@@ -173,12 +176,12 @@ public sealed class LinuxPlatform : IWindowPlatform
     /// </summary>
     public string GameLogFolder()
     {
-        var folders = EveSettings.Prefixes()
+        var folders = EvePrefix.Prefixes()
             .Select(p => LandMark.Combat.GameLogReader.InDocuments(Path.Combine(p, "drive_c", "users", "steamuser", "Documents")))
             .ToList();
         return folders.Where(Directory.Exists).OrderByDescending(Directory.GetLastWriteTimeUtc).FirstOrDefault()
             ?? folders.FirstOrDefault()
-            ?? LandMark.Combat.GameLogReader.InDocuments(Path.Combine(EveSettings.SteamHome, "steamapps", "compatdata", EveSettings.EveAppId, "pfx", "drive_c", "users", "steamuser", "Documents"));
+            ?? LandMark.Combat.GameLogReader.InDocuments(Path.Combine(EvePrefix.SteamHome, "steamapps", "compatdata", EvePrefix.EveAppId, "pfx", "drive_c", "users", "steamuser", "Documents"));
     }
 
     /// <summary>KWin's frame top to its client top (the KDE title bar), in KWin's logical units.</summary>
@@ -188,16 +191,7 @@ public sealed class LinuxPlatform : IWindowPlatform
     public ClientMode DetectMode(nint window)
     {
         if (Win(window) is not { } w) return ClientMode.Unknown;
-        // Wine marks a borderless window that covers a display as full screen, so a Fixed Window client in the
-        // Full spot looks like a Fullscreen one. As on Windows, exclusive full screen tells them apart (Wine
-        // publishes it per window); failing that, EVE's own Display Mode setting, which all clients share.
-        if (w.FullScreen)
-        {
-            bool fixedWindow = X11Overlay.IsWineExclusiveFullscreen(w.Pid) is { } exclusive ? !exclusive : EveSettings.IsFixedWindow() == true;
-            return fixedWindow ? ClientMode.FixedWindow : ClientMode.Fullscreen;
-        }
-        // Fixed Window clients have no title bar, so KWin's frame is the client area.
-        return w.Frame.Round() == w.Client.Round() ? ClientMode.FixedWindow : ClientMode.Windowed;
+        return _modes.Detect(window, w.FullScreen, w.Frame.Round() == w.Client.Round(), () => X11Overlay.IsWineExclusiveFullscreen(w.Pid));
     }
 
     public MoveOutcome SetRect(nint window, Rectangle raw)
@@ -224,6 +218,8 @@ public sealed class LinuxPlatform : IWindowPlatform
 
     public void Minimize(nint window, ClientMode mode) => Command("minimize", window, c => c["v"] = true);
 
+    public void HidingDone() => _bridge.Send(new JsonObject { ["op"] = "raiseActive" });
+
     public void Restore(nint window) => Command("minimize", window, c => c["v"] = false);
 
     public void Raise(nint window) => Command("raise", window);
@@ -232,32 +228,107 @@ public sealed class LinuxPlatform : IWindowPlatform
     {
         if (Id(window) is not { } id) return false;
         var c = new JsonObject { ["op"] = "focus", ["id"] = id };
-        AddOverlaySwap(c, window);
+        AddOverlays(c, window);
         var r = _bridge.Query(c);
         return (bool?)r?["ok"] ?? false;
     }
 
-    /// <summary>A newer press replaces a focus KWin hasn't run yet; its bubble swap hides every other bubble anyway.</summary>
-    public void FocusSoon(nint window) => Command("focus", window, c => AddOverlaySwap(c, window), replaceOp: true);
+    /// <summary>
+    /// A newer press on the same monitor replaces a focus KWin hasn't run yet; one on another monitor follows it.
+    /// </summary>
+    public void FocusSoon(nint window, IReadOnlyList<nint> alongside) => Command("focus", window, c =>
+    {
+        if (alongside.Count > 0) c["with"] = new JsonArray(alongside.Select(Id).Where(id => id != null).Select(id => (JsonNode)id!).ToArray());
+        AddOverlays(c, window);
+    }, replaceOp: true);
+
+    /// <summary>KWin is asked for the pointer over D-Bus, so its script picks the side itself, in the same call as the focus.</summary>
+    public bool PointerIsRemote => true;
+
+    public void FocusSideSoon(nint window, IReadOnlyList<nint> alongside, IReadOnlyList<(nint Window, Rectangle Area)> sides) => Command("focus", window, c =>
+    {
+        var all = new JsonArray();
+        foreach (var (side, area) in sides)
+            if (Id(side) is { } id) all.Add(new JsonArray(id, area.X, area.Y, area.Width, area.Height));
+        c["sides"] = all;
+        c["with"] = new JsonArray(alongside.Select(Id).Where(id => id != null).Select(id => (JsonNode)id!).ToArray());
+        AddOverlays(c, window);
+    }, replaceOp: true);
+
+    /// <summary>Nothing to do: KWin runs commands in the order they were sent, so the Minimize that follows has the last word.</summary>
+    public void CancelFocusSoon(IReadOnlyCollection<nint> windows) { }
+
+    public void RestoreBehind(nint window, nint front)
+    {
+        if (Id(front) is { } f) Command("restoreBehind", window, c => c["front"] = f);
+    }
 
     private readonly OverlaySwap _overlaySwap = new();
 
-    public void ShowOverlayWithFocus(nint client, nint show, IReadOnlyList<nint> hide) => _overlaySwap.Set(client, show, hide);
+    public void ShowOverlayWithFocus(nint client, OverlayChange change) => _overlaySwap.Set(client, change);
 
     /// <summary>
-    /// The waiting bubble swap rides on the focus command, so KWin activates the client and shows its bubble in
+    /// The waiting change of names rides on the focus command, so KWin activates the client and changes the names in
     /// the same script call, and both reach the screen in the same frame.
     /// </summary>
-    private void AddOverlaySwap(JsonObject command, nint window)
+    private void AddOverlays(JsonObject command, nint window)
     {
-        if (!_overlaySwap.TryTake(window, out var show, out var hide)) return;
-        command["show"] = X11Overlay.TitleFor(show);
-        command["hide"] = new JsonArray(hide.Select(h => (JsonNode)X11Overlay.TitleFor(h)).ToArray());
+        if (_overlaySwap.Take(window) is not { } change) return;
+        IReadOnlyList<nint> hide = [.. change.Hide, .. change.Uncover];
+        static JsonArray Titles(IReadOnlyList<nint> overlays) => new(overlays.Select(o => (JsonNode)X11Overlay.TitleFor(o)).ToArray());
+        command["show"] = Titles(change.Show);
+        command["hide"] = Titles(hide);
+        command["covers"] = Titles(change.Covers);
+        foreach (var o in hide) NoteShown(o, false);
+        foreach (var o in change.Show) NoteShown(o, true);
+        foreach (var o in change.Covers) NoteShown(o, true);
+    }
+
+    /// <summary>What each overlay was last asked to be, for a script that has to be told again.</summary>
+    private readonly Dictionary<nint, bool> _shown = new();
+
+    private void NoteShown(nint overlay, bool shown)
+    {
+        lock (_lock) _shown[overlay] = shown;
+        SetCoverClickable(overlay, shown);
+    }
+
+    /// <summary>A script loaded again would show every overlay it's asked to place, the hidden ones too.</summary>
+    private void OnReloaded()
+    {
+        KeyValuePair<nint, bool>[] all;
+        lock (_lock)
+        {
+            all = _shown.ToArray();
+            _overlays.Clear();   // where they go is sent again as well
+        }
+        foreach (var (overlay, shown) in all) SetOverlayShown(overlay, shown);
     }
 
     /// <summary>KWin sets the overlay's opacity: at 0 its picture stays drawn and ready.</summary>
-    public void SetOverlayShown(nint overlay, bool shown) =>
+    public void SetOverlayShown(nint overlay, bool shown)
+    {
+        NoteShown(overlay, shown);
         _bridge.Send(new JsonObject { ["op"] = "overlayShown", ["title"] = X11Overlay.TitleFor(overlay), ["shown"] = shown });
+    }
+
+    /// <summary>A shown cover takes the clicks on it. At opacity 0 it would too, so a hidden one is made to let them through.</summary>
+    private void SetCoverClickable(nint overlay, bool shown)
+    {
+        lock (_lock)
+            if (!_covers.Contains(overlay)) return;
+        X11Overlay.SetClickable(overlay, shown);
+    }
+
+    public void ForgetOverlay(nint overlay)
+    {
+        lock (_lock)
+        {
+            _covers.Remove(overlay);
+            _overlays.Remove(overlay);
+            _shown.Remove(overlay);
+        }
+    }
 
     public void RequestClose(nint window) => Command("close", window);
 
@@ -302,8 +373,11 @@ public sealed class LinuxPlatform : IWindowPlatform
 
     public uint ForegroundProcessId() => _bridge.ActivePid;
 
-    public Point? CursorPosition() =>
-        _bridge.Cursor() is { } c ? new Point((int)Math.Round(c.X), (int)Math.Round(c.Y)) : null;
+    public Point? CursorPosition() => Rounded(_bridge.Cursor());
+
+    public void PointerSoon(Action<Point?> then) => _bridge.CursorSoon(c => then(Rounded(c)));
+
+    private static Point? Rounded((double X, double Y)? p) => p is { } c ? new Point((int)Math.Round(c.X), (int)Math.Round(c.Y)) : null;
 
     /// <summary>
     /// EVE under Proton runs as exefile.exe. When the process can't be seen (a Steam runtime container hides
@@ -335,14 +409,29 @@ public sealed class LinuxPlatform : IWindowPlatform
         lock (_lock) _overlays.Remove(overlay);
     }
 
+    /// <summary>LandMark's covers, so the KWin script keeps them among the normal windows.</summary>
+    private readonly HashSet<nint> _covers = new();
+
+    public void PrepareCover(nint cover)
+    {
+        X11Overlay.Prepare(cover, onTop: false);
+        lock (_lock)
+        {
+            _covers.Add(cover);
+            _overlays.Remove(cover);
+        }
+    }
+
     /// <summary>
     /// Places the overlay through KWin, in the same coordinates as the clients. The script keeps it above
     /// other windows (keep above, in the on-screen-display layer, so it's over fullscreen windows too).
     /// </summary>
     public void PlaceOverlay(nint overlay, Rectangle rect)
     {
+        bool cover;
         lock (_lock)
         {
+            cover = _covers.Contains(overlay);
             var now = DateTime.UtcNow;
             if (_overlays.TryGetValue(overlay, out var last) && last.Rect == rect && now - last.At < TimeSpan.FromMilliseconds(500)) return;
             _overlays[overlay] = (rect, now);
@@ -352,6 +441,7 @@ public sealed class LinuxPlatform : IWindowPlatform
             ["op"] = "overlay",
             ["title"] = X11Overlay.TitleFor(overlay),
             ["r"] = new JsonArray(rect.X, rect.Y, rect.Width, rect.Height),
+            ["cover"] = cover,
         });
     }
 
@@ -359,6 +449,7 @@ public sealed class LinuxPlatform : IWindowPlatform
     {
         _bridge.WindowChanged -= OnWindowChanged;
         _bridge.WindowGone -= OnWindowGone;
+        _bridge.Reloaded -= OnReloaded;
         _bridge.Dispose();
     }
 }

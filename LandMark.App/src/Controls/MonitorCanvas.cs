@@ -15,7 +15,8 @@ internal sealed class MonitorCanvas : Control
     private sealed class Tile
     {
         public string Id = "";
-        public Rect Rect, Header, Body, Pill;
+        /// <summary><see cref="Pill"/>: Show / Hide taskbar or Forget. <see cref="Cycle"/>: Cycle together / separately. Empty when not drawn.</summary>
+        public Rect Rect, Header, Body, Pill, Cycle;
         public bool Ghost;
         public MonitorInfo? Info;
         public Rectangle MonitorBounds;
@@ -452,8 +453,8 @@ internal sealed class MonitorCanvas : Control
         if (t.Ghost) ctx.DrawRectangle(null, Draw.Pen(Palette.Muted, 1, dashed: true), t.Rect.Deflate(0.5), 5, 5);
         else ctx.DrawRectangle(Palette.Surface, Draw.Pen(Palette.Border), t.Rect.Deflate(0.5), 5, 5);
 
-        // Header: label on the left, pill on the right: Show taskbar / Hide taskbar (Windows; none on macOS),
-        // or Forget for a disconnected display.
+        // Header: label on the left, buttons on the right: Show taskbar / Hide taskbar (Windows; none on macOS), or
+        // Forget for a disconnected display; before it, Cycle together / Cycle separately where stacks are side by side.
         string? pillText = null;
         bool pillOn = false, pillClickable = true;
         if (t.Ghost) pillText = "Forget";
@@ -462,7 +463,24 @@ internal sealed class MonitorCanvas : Control
         else { pillOn = _engine.MonitorTaskbarDefault(t.Id); pillText = $"{(pillOn ? "Show" : "Hide")} {Words.Taskbar}"; }
 
         double labelRight = t.Header.Right - 5;
-        t.Pill = default;
+        t.Pill = t.Cycle = default;
+        string? cycleText = null;
+        bool together = false;
+        if (!t.Ghost && _engine.SplitStacks(_engine.ViewedLayout, t.Id).Count > 0)
+        {
+            together = _engine.CyclesTogether(_engine.ViewedLayout, t.Id);
+            cycleText = together ? "Cycle together" : "Cycle separately";
+        }
+        // The resolution and scale show with Actual sizes on, and come first there: a button only shows if it still fits.
+        string main = t.Info is { } info ? $"{info.Number}{(info.Primary ? " · primary" : "")}" : "";
+        string? sub = _actual && t.Info is { } i ? $"{i.Bounds.Width}×{i.Bounds.Height} · {i.ScalePercent}%" : null;
+        if (sub != null)
+        {
+            double room = labelRight - (t.Header.X + 7 + Draw.Measure(main, Small).Width + 6 + Draw.Measure(sub, Small).Width);
+            double Wide(string? text) => text == null ? 0 : Draw.Measure(text, Small).Width + 18;
+            if (Wide(pillText) > room) pillText = null;
+            if (Wide(pillText) + Wide(cycleText) > room) cycleText = null;
+        }
         if (pillText != null)
         {
             var size = Draw.Measure(pillText, Small);
@@ -476,6 +494,16 @@ internal sealed class MonitorCanvas : Control
             Draw.TextIn(ctx, pillText, Small, pillOn ? Palette.AccentText : pillClickable ? Palette.Text : Palette.Muted, pill, HAlign.Center, ellipsis: false);
             labelRight = pill.X - 6;
         }
+        if (cycleText != null)
+        {
+            var size = Draw.Measure(cycleText, Small);
+            double pw = size.Width + 12, ph = size.Height + 6;
+            var pill = new Rect(labelRight - pw, t.Header.Y + (t.Header.Height - ph) / 2 + 1, pw, ph);
+            t.Cycle = pill;
+            ctx.DrawRectangle(together ? Palette.AccentFill : null, Draw.Pen(together ? Palette.AccentBorder : Palette.Border), pill.Deflate(0.5), Draw.ControlRadius - 0.5, Draw.ControlRadius - 0.5);
+            Draw.TextIn(ctx, cycleText, Small, together ? Palette.AccentText : Palette.Text, pill, HAlign.Center, ellipsis: false);
+            labelRight = pill.X - 6;
+        }
 
         var labelRect = new Rect(new Point(t.Header.X + 7, t.Header.Y + 1), new Point(Math.Max(t.Header.X + 8, labelRight), t.Header.Bottom));
         if (labelRect.Width > 4)
@@ -486,12 +514,10 @@ internal sealed class MonitorCanvas : Control
             }
             else if (t.Info != null)
             {
-                var main = $"{t.Info.Number}{(t.Info.Primary ? " · primary" : "")}";
                 var mainW = Draw.Measure(main, Small).Width;
                 Draw.TextIn(ctx, main, Small, Palette.Text, labelRect);
-                var sub = $"{t.Info.Bounds.Width}×{t.Info.Bounds.Height} · {t.Info.ScalePercent}%";
-                var subRect = new Rect(labelRect.X + mainW + 6, labelRect.Y, Math.Max(0, labelRect.Width - mainW - 6), labelRect.Height);
-                if (subRect.Width >= Draw.Measure(sub, Small).Width) Draw.TextIn(ctx, sub, Small, Palette.Muted, subRect, ellipsis: false);
+                if (sub != null)
+                    Draw.TextIn(ctx, sub, Small, Palette.Muted, new Rect(labelRect.X + mainW + 6, labelRect.Y, Math.Max(1, labelRect.Width - mainW - 6), labelRect.Height));
             }
         }
 
@@ -616,8 +642,6 @@ internal sealed class MonitorCanvas : Control
             var caption = $"Stack · {names.Count}{(zone == Zone.Full ? " characters" : "")}"
                           + (names.Count >= Engine.MaxStackFor(zone) ? " · full" : "")
                           + (fullOnly && Mac ? " · fixed window" : "");
-            Draw.TextIn(ctx, caption, Small, Palette.Muted, new Rect(r.X + 6, r.Y + 3, Math.Max(1, r.Width - 10), lineH));
-
             double rowH = Math.Max(lineH, 14) + 3;
             int perColMax = zone is Zone.Full or Zone.LeftHalf or Zone.RightHalf ? 6 : 3;
             int perCol = Math.Max(1, Math.Min(names.Count, perColMax));
@@ -625,7 +649,10 @@ internal sealed class MonitorCanvas : Control
             bool two = cols > 1;
             const double gap = 6;
             double colW = two ? (r.Width - 8 - gap * (cols - 1)) / cols : r.Width - 8;
+            // The caption gives way when the rows wouldn't all fit under it (three in a quarter above the taskbar strip).
             double top = r.Y + 3 + lineH + 3;
+            if (top + perCol * rowH > r.Bottom + 1) top = r.Y + Math.Max(2, (r.Height - perCol * rowH) / 2);
+            else Draw.TextIn(ctx, caption, Small, Palette.Muted, new Rect(r.X + 6, r.Y + 3, Math.Max(1, r.Width - 10), lineH));
             var runningFill = Palette.IsDark ? new SolidColorBrush(Color.FromRgb(47, 95, 143)) : new SolidColorBrush(Color.FromRgb(127, 169, 214));
             var hollowPen = Draw.Pen(Palette.IsDark ? new SolidColorBrush(Color.FromRgb(109, 143, 179)) : new SolidColorBrush(Color.FromRgb(127, 169, 214)));
             for (int i = 0; i < names.Count; i++)
@@ -698,8 +725,14 @@ internal sealed class MonitorCanvas : Control
             OpenNameMenu(name);
             return;
         }
-        if (_actual || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         var p = e.GetPosition(this);
+        if (_tiles.FirstOrDefault(t => t.Cycle != default && t.Cycle.Contains(p)) is { } cycleTile)
+        {
+            e.Handled = true;
+            _engine.SetCycleTogether(cycleTile.Id, !_engine.CyclesTogether(_engine.ViewedLayout, cycleTile.Id));
+            return;
+        }
         var pillTile = _tiles.FirstOrDefault(t => t.Pill != default && t.Pill.Contains(p));
         if (pillTile == null) return;
         e.Handled = true;
@@ -710,13 +743,16 @@ internal sealed class MonitorCanvas : Control
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (_dragActive || _actual)
+        if (_dragActive) return;
+        var p = e.GetPosition(this);
+        bool overCycle = _tiles.Any(t => t.Cycle != default && t.Cycle.Contains(p));
+        bool overPill = overCycle || _tiles.Any(t => t.Pill != default && t.Pill.Contains(p));
+        if (_actual)
         {
-            if (_actual) Cursor = Cursor.Default;
+            // Nothing is dragged here, but the header's buttons work.
+            Cursor = overPill ? Draw.Hand : Cursor.Default;
             return;
         }
-        var p = e.GetPosition(this);
-        bool overPill = _tiles.Any(t => t.Pill != default && t.Pill.Contains(p));
         var block = _blocks.LastOrDefault(b => b.Rect.Contains(p));
         Cursor = overPill ? Draw.Hand : block != null ? Draw.Move : Cursor.Default;
         var name = NameAt(p);
@@ -836,13 +872,13 @@ internal sealed class MonitorCanvas : Control
         {
             moved.AddRange(_engine.AssignSpot(rest, t.Id, zone, out var r1));
             refused.AddRange(r1);
-            if (r1.Count > 0) fullNote = Engine.StackFullNote(t.Info.Number, zone);
+            if (r1.Count > 0) fullNote = _engine.FullNote(t.Info.Number, t.Id, zone);
         }
         if (full.Count > 0)
         {
             moved.AddRange(_engine.AssignSpot(full, t.Id, Zone.Full, out var r2));
             refused.AddRange(r2);
-            if (r2.Count > 0) fullNote = Engine.StackFullNote(t.Info.Number, Zone.Full);
+            if (r2.Count > 0) fullNote = _engine.FullNote(t.Info.Number, t.Id, Zone.Full);
         }
         if (refused.Count == names.Count) return fullNote;
         full.RemoveAll(n => refused.Contains(n, StringComparer.OrdinalIgnoreCase));

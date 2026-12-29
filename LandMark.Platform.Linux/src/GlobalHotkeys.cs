@@ -22,42 +22,40 @@ internal sealed class GlobalHotkeys : IDisposable
     private const uint SetPresent = 2, NoAutoloading = 4;
 
     private readonly SessionBus _bus;
-    private readonly Action<HotkeyAction> _pressed;
-    private readonly Dictionary<HotkeyAction, int[]> _active = new();
+    private readonly Action<HotkeyId> _pressed;
+    /// <summary>The hotkeys set now, with the names KDE shows for them.</summary>
+    private readonly Dictionary<HotkeyId, string> _active = new();
     private readonly object _lock = new();
     private bool _listening;
     /// <summary>The signal subscription; kept so it lives as long as LandMark.</summary>
     private IDisposable? _observer;
 
-    public GlobalHotkeys(SessionBus bus, Action<HotkeyAction> pressed)
+    public GlobalHotkeys(SessionBus bus, Action<HotkeyId> pressed)
     {
         _bus = bus;
         _pressed = pressed;
     }
 
-    private static string ActionId(HotkeyAction a) => a switch
+    private static string ActionId(HotkeyId a) =>
+        a == HotkeyId.Reapply ? "reapply-layout"
+        : a == HotkeyId.CycleStack ? "cycle-stacked-clients"
+        : "layout-" + a.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private static HotkeyId? IdOf(string actionId) => actionId switch
     {
-        HotkeyAction.Reapply => "reapply-layout",
-        HotkeyAction.CycleStack => "cycle-stacked-clients",
-        _ => a.ToString(),
+        "reapply-layout" => HotkeyId.Reapply,
+        "cycle-stacked-clients" => HotkeyId.CycleStack,
+        _ when actionId.StartsWith("layout-", StringComparison.Ordinal) && int.TryParse(actionId.AsSpan(7), out int n) => new HotkeyId(n),
+        _ => null,
     };
 
-    private static string ActionName(HotkeyAction a) => a switch
-    {
-        HotkeyAction.Reapply => "Reapply layout",
-        HotkeyAction.CycleStack => "Cycle stacked clients",
-        _ => a.ToString(),
-    };
-
-    private static string[] Id(HotkeyAction a) => [Component, ActionId(a), ComponentName, ActionName(a)];
-
-    public bool Set(HotkeyAction action, HotkeySetting? hotkey)
+    public bool Set(HotkeyId action, HotkeySetting? hotkey, string name)
     {
         lock (_lock)
         {
             if (hotkey == null)
             {
-                if (_active.Remove(action)) Assign(action, []);
+                if (_active.Remove(action)) Unregister(ActionId(action));
                 return true;
             }
             if (QtKeys(hotkey) is not { Length: > 0 } keys)
@@ -65,16 +63,16 @@ internal sealed class GlobalHotkeys : IDisposable
                 Log.Write($"Hotkey {hotkey.Display} has no KDE equivalent.");
                 return false;
             }
-            if (!Listen()) return false;
-            int[]? kept = Assign(action, keys);
+            if (!Listen(action, name)) return false;
+            int[]? kept = Assign(action, name, keys);
             if (kept != null && kept.Contains(keys[0]))
             {
-                _active[action] = kept;
+                _active[action] = name;
                 return true;
             }
             _active.Remove(action);
             if (kept is null) return false; // the bus call failed; already logged
-            if (kept.Length > 0) Assign(action, []);
+            Unregister(ActionId(action));
             Log.Write($"Couldn't register the hotkey {hotkey.Display} (KDE kept {(kept.Length == 0 ? "nothing" : string.Join(", ", kept.Select(k => $"0x{k:x}")))}; another app may own it).");
             return false;
         }
@@ -84,16 +82,16 @@ internal sealed class GlobalHotkeys : IDisposable
     {
         lock (_lock)
         {
-            foreach (var a in _active.Keys.ToList()) Assign(a, []);
+            foreach (var (id, name) in _active) Assign(id, name, []);
             _active.Clear();
         }
     }
 
     /// <summary>Registers the action and sets its keys (none to clear). Returns the keys KDE kept, null on error.</summary>
-    private int[]? Assign(HotkeyAction action, int[] keys) =>
+    private int[]? Assign(HotkeyId action, string name, int[] keys) =>
         _bus.Run(async conn =>
         {
-            var id = Id(action);
+            string[] id = [Component, ActionId(action), ComponentName, name];
             var msg = Call(conn, (ref MessageWriter w) =>
             {
                 w.WriteMethodCallHeader(Service, Path, Iface, "doRegister", "as", MessageFlags.None);
@@ -110,11 +108,11 @@ internal sealed class GlobalHotkeys : IDisposable
         }, "Hotkey");
 
     /// <summary>Subscribes to KDE's "shortcut pressed" signal for LandMark's component (once).</summary>
-    private bool Listen()
+    private bool Listen(HotkeyId first, string firstName)
     {
         if (_listening) return true;
         // The component's object exists once an action is registered, so register before asking for it.
-        Assign(HotkeyAction.Reapply, _active.GetValueOrDefault(HotkeyAction.Reapply) ?? []);
+        Assign(first, firstName, []);
         _listening = _bus.Run<bool>(async conn =>
         {
             string componentPath = await conn.CallMethodAsync(Call(conn, (ref MessageWriter w) =>
@@ -144,12 +142,10 @@ internal sealed class GlobalHotkeys : IDisposable
                         return;
                     }
                     string actionId = n.Value;
-                    foreach (var a in Enum.GetValues<HotkeyAction>())
-                        if (ActionId(a) == actionId)
-                        {
-                            Log.Write("Hotkey pressed: " + ActionName(a) + ".");
-                            _pressed(a);
-                        }
+                    // Read from the name alone: this runs on the bus's own thread, which Set may be waiting for.
+                    if (IdOf(actionId) is not { } hit) return;
+                    Log.Write($"Hotkey pressed: {actionId}.");
+                    _pressed(hit);
                 },
                 false, ObserverFlags.None).ConfigureAwait(false);
             return true;
@@ -247,15 +243,34 @@ internal sealed class GlobalHotkeys : IDisposable
         lock (_lock)
         {
             _active.Clear();
-            foreach (var a in Enum.GetValues<HotkeyAction>())
-                _bus.Run<bool>(async conn => await conn.CallMethodAsync(Call(conn, (ref MessageWriter w) =>
-                {
-                    w.WriteMethodCallHeader(Service, Path, Iface, "unregister", "ss", MessageFlags.None);
-                    w.WriteString(Component);
-                    w.WriteString(ActionId(a));
-                }), (Message m, object? _) => m.GetBodyReader().ReadBool(), null).ConfigureAwait(false), "Hotkey", 1000);
+            foreach (var id in Registered()) Unregister(id);
         }
     }
+
+    /// <summary>The actions KDE has for LandMark now, including any an earlier run left behind.</summary>
+    private List<string> Registered() =>
+        _bus.Run<List<string>>(async conn => await conn.CallMethodAsync(Call(conn, (ref MessageWriter w) =>
+        {
+            w.WriteMethodCallHeader(Service, Path, Iface, "allActionsForComponent", "as", MessageFlags.None);
+            w.WriteArray(new[] { Component, "", ComponentName, "" });
+        }), (Message m, object? _) =>
+        {
+            // One entry per action: component, action, and their two names.
+            var found = new List<string>();
+            var r = m.GetBodyReader();
+            var end = r.ReadArrayStart(DBusType.Array);
+            while (r.HasNext(end))
+                if (r.ReadArrayOfString() is { Length: > 1 } entry) found.Add(entry[1]);
+            return found;
+        }, null).ConfigureAwait(false), "Hotkey", 1000) ?? [];
+
+    private void Unregister(string actionId) =>
+        _bus.Run<bool>(async conn => await conn.CallMethodAsync(Call(conn, (ref MessageWriter w) =>
+        {
+            w.WriteMethodCallHeader(Service, Path, Iface, "unregister", "ss", MessageFlags.None);
+            w.WriteString(Component);
+            w.WriteString(actionId);
+        }), (Message m, object? _) => m.GetBodyReader().ReadBool(), null).ConfigureAwait(false), "Hotkey", 1000);
 
     public void Dispose() => ReleaseAll();
 }

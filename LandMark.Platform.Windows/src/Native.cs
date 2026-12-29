@@ -13,6 +13,7 @@ public static class Native
     public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_NOOWNERZORDER = 0x0200;
+    public const uint SWP_ASYNCWINDOWPOS = 0x4000;
     public const uint SWP_FLAGS = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
 
     public const int SW_RESTORE = 9;
@@ -184,6 +185,13 @@ public static class Native
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int cmd);
 
+    /// <summary>ShowWindow without waiting for the window's own thread.</summary>
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindowAsync(IntPtr hWnd, int cmd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsHungAppWindow(IntPtr hWnd);
+
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
 
@@ -239,6 +247,13 @@ public static class Native
         try { return GetLayeredWindowAttributes(hWnd, out _, out byte alpha, out uint flags) && (flags & LWA_ALPHA) != 0 && alpha < 40; }
         catch { return false; }
     }
+
+    /// <summary>How fine Sleep is, for this process, until the matching <see cref="TimeEndPeriod"/>: 15.6 ms otherwise.</summary>
+    [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+    public static extern uint TimeBeginPeriod(uint ms);
+
+    [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
+    public static extern uint TimeEndPeriod(uint ms);
 
     [DllImport("shell32.dll")]
     private static extern int SHQueryUserNotificationState(out int state);

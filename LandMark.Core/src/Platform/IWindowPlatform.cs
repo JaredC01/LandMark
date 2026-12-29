@@ -115,8 +115,52 @@ public interface IWindowPlatform : IDisposable
     /// <summary>
     /// Gives a window focus (and so brings it to the front) as fast as the OS allows, without making the caller
     /// wait for the client to answer. If requests pile up, only the newest runs. For the Cycle stacked clients hotkey.
+    /// A minimized (or, on a Mac, hidden) window is restored first, as part of the same request.
+    /// <paramref name="alongside"/>: clients beside it that come forward (restored too, if needed) with it, without
+    /// focus, right after it.
     /// </summary>
-    void FocusSoon(nint window);
+    void FocusSoon(nint window, IReadOnlyList<nint> alongside);
+
+    /// <summary>
+    /// Whether asking for the pointer's position makes the caller wait for another program (KWin). Then Cycle Stacked
+    /// Clients uses <see cref="PointerSoon"/>, and <see cref="FocusSideSoon"/> picks the side.
+    /// </summary>
+    bool PointerIsRemote => false;
+
+    /// <summary><see cref="CursorPosition"/> without waiting: <paramref name="then"/> runs on the UI thread once it's known.</summary>
+    void PointerSoon(Action<Point?> then) => then(CursorPosition());
+
+    /// <summary>
+    /// <see cref="FocusSoon"/> for a monitor that cycles together, where <see cref="PointerIsRemote"/>: of all the
+    /// windows, the one whose area (first match) the pointer is in gets focus instead of <paramref name="window"/>.
+    /// </summary>
+    void FocusSideSoon(nint window, IReadOnlyList<nint> alongside, IReadOnlyList<(nint Window, Rectangle Area)> sides) => FocusSoon(window, alongside);
+
+    /// <summary>
+    /// The user is hiding these windows: a <see cref="FocusSoon"/> or <see cref="RestoreBehind"/> of one of them that
+    /// hasn't finished must not show it or give it focus any more. <see cref="Minimize"/> follows right after for each that
+    /// is showing or coming back.
+    /// </summary>
+    void CancelFocusSoon(IReadOnlyCollection<nint> windows);
+
+    /// <summary>
+    /// Show All or Apply Layout is about to bring clients forward: a <see cref="FocusSoon"/> that hasn't finished must not
+    /// take focus or change the order any more. Its clients aren't hidden. Nothing to do where commands run in the order
+    /// they were sent (KWin).
+    /// </summary>
+    void EndFocusSoon() { }
+
+    /// <summary>
+    /// Clients were just hidden. Where the system then gives focus to a window without bringing it forward (KWin goes by
+    /// which was used last, not by which is in front), a client it picked comes to the front.
+    /// </summary>
+    void HidingDone() { }
+
+    /// <summary>
+    /// Restores a minimized (or, on a Mac, hidden) window behind <paramref name="front"/>, without giving it focus
+    /// and without making the caller wait for the client to answer.
+    /// </summary>
+    void RestoreBehind(nint window, nint front);
 
     /// <summary>Asks the window to close, like clicking its close button. Never forces it.</summary>
     void RequestClose(nint window);
@@ -159,17 +203,35 @@ public interface IWindowPlatform : IDisposable
 
     /// <summary>
     /// Shows or hides an overlay at once without closing it: its picture stays drawn, so showing it again is
-    /// instant (the pre-drawn Cycle stacked clients bubbles).
+    /// instant (the pre-drawn stack names).
     /// </summary>
     void SetOverlayShown(nint overlay, bool shown);
 
+    /// <summary>The overlay is about to close: a change of names or covers that's still waiting leaves it out.</summary>
+    void ForgetOverlay(nint overlay) { }
+
     /// <summary>
-    /// Cycle stacked clients: shows <paramref name="show"/> and hides <paramref name="hide"/> in the same step as
-    /// the next <see cref="FocusSoon"/> or <see cref="Focus"/> of <paramref name="client"/>, so the "Name · Active"
-    /// bubble and the client appear together. A newer call replaces one that hasn't run yet. The bubbles are
-    /// always on top, so this only changes which one is visible. Platforms keep it in an <see cref="OverlaySwap"/>.
+    /// Makes one of LandMark's own windows a cover: a plain dark window over a side with nobody to show. Like
+    /// <see cref="PrepareOverlay"/> (never takes focus, left out of the taskbar and switching), but not always on top:
+    /// other apps go over it. While it's shown, clicks on it do nothing: passed through, they'd bring up the client the
+    /// user can't see there. While it's hidden, they pass through.
     /// </summary>
-    void ShowOverlayWithFocus(nint client, nint show, IReadOnlyList<nint> hide);
+    void PrepareCover(nint cover);
+
+    /// <summary>
+    /// Cycle Stacked Clients: makes <paramref name="change"/> in the same step as the next <see cref="FocusSoon"/> or
+    /// <see cref="Focus"/> of <paramref name="client"/>, so the names and the client change together. A newer call
+    /// replaces one that hasn't run yet. Names are always on top, so this only changes which ones are visible;
+    /// covers are also brought forward, once the client is in front, but never over a client the same press brings
+    /// forward (one stack's spot can lie inside another's). Platforms keep it in an <see cref="OverlaySwap"/>.
+    /// </summary>
+    void ShowOverlayWithFocus(nint client, OverlayChange change);
+
+    /// <summary>
+    /// Whether that change isn't finished although the client may already have focus: the platform waits for the client
+    /// to be in front as well. Until then the overlays are its to change.
+    /// </summary>
+    bool OverlaysChanging => false;
 }
 
 /// <summary>Timers that fire on the UI thread.</summary>

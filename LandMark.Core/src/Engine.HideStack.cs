@@ -3,11 +3,12 @@ using System.Drawing;
 namespace LandMark;
 
 // Hide Current Stack (Macro Deck's "Hide current stack", the command line's --hide-stack): minimizes the running,
-// followed clients of one stack, or of one client that isn't stacked. No toggle: Reapply Layout (with "Bring
-// followed clients to the front…" on) or Show All brings them back.
+// followed clients of one stack (of every side where the monitor cycles together), or one client that isn't stacked.
+// No toggle: Reapply Layout (with "Bring followed clients to the front…" on) or Show All brings them back.
 public sealed partial class Engine
 {
-    /// <summary>What Hide Current Stack would hide right now: one stack, or one client.</summary>
+    /// <summary>What Hide Current Stack would hide right now: a stack (or the stacks that cycle together with it), or one client.</summary>
+    /// <param name="Place">The stacks in words, for the message.</param>
     private sealed record HideTarget(bool IsStack, string? Place, List<TrackedClient> Clients);
 
     /// <summary>
@@ -44,13 +45,19 @@ public sealed partial class Engine
         return new HideTarget(false, null, Follows(layout, lone.Character!) ? new List<TrackedClient> { lone } : new List<TrackedClient>());
     }
 
-    private HideTarget StackTarget(Layout layout, string monitorId, Zone zone, IReadOnlyList<string> members) =>
-        new(true, StackPlace(monitorId, zone), members
+    private HideTarget StackTarget(Layout layout, string monitorId, Zone zone, IReadOnlyList<string> members)
+    {
+        // Stacks that cycle together go together.
+        var sides = CyclesTogether(layout, monitorId) ? SplitStacks(layout, monitorId) : [];
+        bool together = sides.Any(s => s.Zone == zone);
+        string place = together ? $"the stacks on {StackPlace(monitorId, Zone.Full)}" : $"the stack on {StackPlace(monitorId, zone)}";
+        return new(true, place, (together ? sides.SelectMany(s => s.Members) : members)
             .Where(n => Follows(layout, n))
             .Select(StackClient)
             .Where(c => c != null && _os.Exists(c.Handle))
             .Select(c => c!)
             .ToList());
+    }
 
     /// <summary>Where a client's spot is on screen (the whole display for exclusive Fullscreen), or null if its monitor is gone.</summary>
     private Rectangle? SpotRectFor(TrackedClient c, Spot spot)
@@ -68,7 +75,7 @@ public sealed partial class Engine
     /// </summary>
     public string HideStackTarget()
     {
-        if (FindHideTarget() is not { } t || !t.Clients.Any(c => !_os.IsMinimized(c.Handle))) return "none";
+        if (FindHideTarget() is not { } t || !t.Clients.Any(ShowingOrRestoring)) return "none";
         return t.IsStack && t.Clients.Count >= 2 ? "stack" : "client";
     }
 
@@ -76,23 +83,21 @@ public sealed partial class Engine
     public string HideStack()
     {
         string message;
+        _pointerAsked = new();   // a press still waiting to hear where the pointer is, even with everything hidden
         var t = FindHideTarget();
-        var showing = t?.Clients.Where(c => !_os.IsMinimized(c.Handle)).ToList() ?? new List<TrackedClient>();
+        var showing = t?.Clients.Where(ShowingOrRestoring).ToList() ?? new List<TrackedClient>();
         if (t == null || showing.Count == 0)
         {
+            if (t != null) HideClients([], t.Clients);
             message = "Hide Current Stack: nothing to hide here. Click into a client, or point at a stack.";
             Status?.Invoke(message, false);
             return message;
         }
 
-        foreach (var c in showing)
-        {
-            _os.Minimize(c.Handle, ResolveMode(c));
-            c.Minimized = true;
-        }
+        HideClients(showing, t.Clients);
         int n = showing.Count;
         message = t.IsStack && t.Clients.Count >= 2
-            ? $"Hid the stack on {t.Place} ({n} client{Plural(n)})."
+            ? $"Hid {t.Place} ({n} client{Plural(n)})."
             : $"Hid {showing[0].Character ?? "the client"}.";
         Status?.Invoke(message, false);
         return message;

@@ -18,7 +18,7 @@ public sealed class LinuxShell : IAppShell
 
     public event Action? DisplaysChanged;
     public event Action? WorkAreaChanged;
-    public event Action<HotkeyAction>? HotkeyPressed;
+    public event Action<HotkeyId>? HotkeyPressed;
     public event Action<string?>? NotificationActivated;
 
     public LinuxShell(Action<Action> post)
@@ -112,7 +112,7 @@ public sealed class LinuxShell : IAppShell
 
     // ───────────────────────────── Hotkeys and notifications ─────────────────────────────
 
-    public bool SetHotkey(HotkeyAction action, HotkeySetting? hotkey) => _hotkeys.Set(action, hotkey);
+    public bool SetHotkey(HotkeyId id, HotkeySetting? hotkey, string name) => _hotkeys.Set(id, hotkey, name);
 
     public void SuspendHotkeys() => _hotkeys.SuspendAll();
 

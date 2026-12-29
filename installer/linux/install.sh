@@ -117,16 +117,26 @@ DEF_LOGIN=y; [ "$UPDATE" = 1 ] && ! [ -f "$AUTOSTART" ] && DEF_LOGIN=n
 [ -n "$LOGIN" ] || LOGIN=$(ask "Start LandMark when you log in?" $DEF_LOGIN)
 [ -n "$START" ] || START=$(ask "Start LandMark now?" y)
 
+# If something fails after LandMark was closed (a full disk, say), open the version that's still there again.
+RUNNING=0
+pgrep -u "$(id -u)" -x "LandMark|landmark" >/dev/null && RUNNING=1
+trap 'code=$?; rm -rf "${DEST:?}/.new"; if [ $code -ne 0 ] && [ "$RUNNING" = 1 ] && [ "$START" = y ] && [ -x "$DEST/LandMark" ]; then setsid -f "$DEST/LandMark" >/dev/null 2>&1 </dev/null; fi' EXIT
 close_landmark
 [ "$UPDATE" = 1 ] && echo "Updating LandMark in $DEST..." || echo "Installing LandMark to $DEST..."
 mkdir -p "$DEST" "$BIN" "$DATA/applications"
-install -m 755 "$HERE/LandMark" "$DEST/LandMark"
-install -m 755 "$HERE/install.sh" "$DEST/install.sh"
-for f in README.md CHANGELOG.md; do [ -f "$HERE/$f" ] && install -m 644 "$HERE/$f" "$DEST/$f"; done
+# Everything is copied beside the old version first: if that fails (a full disk, say), the old one is still whole. Then
+# it's all renamed into place, which needs no more room, with LandMark itself last.
+NEW=$DEST/.new
+rm -rf "${DEST:?}/.new"
+mkdir -p "$NEW/licenses" "$DEST/licenses"
+install -m 755 "$HERE/LandMark" "$HERE/install.sh" "$NEW/"
+for f in README.md CHANGELOG.md; do if [ -f "$HERE/$f" ]; then install -m 644 "$HERE/$f" "$NEW/$f"; fi; done
 # SoundTouch (pitch for client audio, LGPL 2.1): a separate library beside LandMark, with its license.
-install -m 644 "$HERE/libSoundTouchDLL.so" "$DEST/libSoundTouchDLL.so"
-mkdir -p "$DEST/licenses"
-for f in SoundTouch-COPYING.txt SoundTouch-README.md; do install -m 644 "$HERE/licenses/$f" "$DEST/licenses/$f"; done
+install -m 644 "$HERE/libSoundTouchDLL.so" "$NEW/"
+install -m 644 "$HERE/licenses/SoundTouch-COPYING.txt" "$HERE/licenses/SoundTouch-README.md" "$NEW/licenses/"
+mv -f "$NEW"/licenses/* "$DEST/licenses/"
+for f in README.md CHANGELOG.md libSoundTouchDLL.so install.sh LandMark; do if [ -f "$NEW/$f" ]; then mv -f "$NEW/$f" "$DEST/$f"; fi; done
+rm -rf "${DEST:?}/.new"
 for s in $ICON_SIZES; do
   if [ -f "$HERE/icons/LandMark-$s.png" ]; then
     mkdir -p "$DATA/icons/hicolor/${s}x${s}/apps"

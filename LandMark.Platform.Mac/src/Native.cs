@@ -174,6 +174,7 @@ internal static unsafe class Native
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] public static extern double SendDouble(nint receiver, nint sel);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] public static extern CGRect SendRect(nint receiver, nint sel);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] public static extern void SendSetFrame(nint receiver, nint sel, CGRect frame, byte display);
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")] public static extern nint SendInitWindow(nint receiver, nint sel, CGRect frame, nuint style, nuint backing, byte defer);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] public static extern void SendOrder(nint receiver, nint sel, nint place, nint relativeTo);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] public static extern void SendUIntArg(nint receiver, nint sel, nuint arg);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] public static extern void SendByteArg(nint receiver, nint sel, byte arg);

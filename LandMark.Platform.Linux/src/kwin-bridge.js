@@ -22,6 +22,11 @@ function idOf(w) {
     return String(w.internalId);
 }
 
+/** 0 when there's no window, or when KWin doesn't know its process (it says -1). */
+function pidOf(w) {
+    return w && w.pid > 0 ? w.pid : 0;
+}
+
 /** Windows that could be EVE clients: Steam games (Proton), Wine's exefile.exe, or a title starting "EVE". */
 /** The window's own title. KWin's "caption" can carry suffixes it adds, like " (Not Responding)" or " <2>". */
 function titleOf(w) {
@@ -37,7 +42,7 @@ function relevant(w) {
 function info(w) {
     return {
         id: idOf(w),
-        pid: w.pid,
+        pid: pidOf(w),
         cls: String(w.resourceClass || ""),
         title: titleOf(w),
         frame: rectOf(w.frameGeometry),
@@ -61,7 +66,9 @@ function report(w) {
 
 // Combat-alert overlays: title -> [x, y, width, height] last asked for.
 const overlays = {};
-// Overlays LandMark keeps drawn but invisible (the pre-drawn cycle bubbles): title -> false.
+// Dark covers over a side with nobody to show: title -> true. They stay among the normal windows.
+const covers = {};
+// Overlays LandMark keeps drawn but invisible (the pre-drawn stack names): title -> false.
 const overlayShown = {};
 
 function overlayByTitle(title) {
@@ -83,7 +90,7 @@ function placeOverlay(o) {
     const r = overlays[titleOf(o)];
     if (!r) return;
     o.opacity = overlayShown[titleOf(o)] === false ? 0 : 1;
-    o.keepAbove = true;
+    o.keepAbove = !covers[titleOf(o)];
     o.skipTaskbar = true;
     o.skipSwitcher = true;
     o.skipPager = true;
@@ -157,7 +164,7 @@ function stacking() {
         if (o.minimized || o.keepAbove || !(o.normalWindow || o.dialog)) continue;
         if (o.opacity !== undefined && o.opacity < 0.5) continue;
         if (!onCurrentDesktop(o)) continue;
-        out[i] = { id: idOf(o), pid: o.pid, frame: rectOf(o.frameGeometry), cls: String(o.resourceClass || ""), title: titleOf(o) };
+        out[i] = { id: idOf(o), pid: pidOf(o), frame: rectOf(o.frameGeometry), cls: String(o.resourceClass || ""), title: titleOf(o) };
     }
     return out;
 }
@@ -169,10 +176,25 @@ function state() {
         if (relevant(all[i])) windows.push(info(all[i]));
     const a = workspace.activeWindow;
     const c = workspace.cursorPos;
-    return { windows: windows, screens: screens(), active: a ? a.pid : 0, cursor: [c.x, c.y] };
+    return { windows: windows, screens: screens(), active: pidOf(a), cursor: [c.x, c.y] };
+}
+
+/** Sides that come forward together (smallest first): the one the pointer is over gets the focus, the others go in "with", largest first. */
+function pickSide(c) {
+    const p = workspace.cursorPos;
+    for (let i = 0; i < c.sides.length; i++) {
+        const s = c.sides[i];
+        if (p.x < s[1] || p.y < s[2] || p.x >= s[1] + s[3] || p.y >= s[2] + s[4]) continue;
+        if (!find(s[0])) continue;   // just closed
+        if (s[0] === c.id) return;
+        c.with = c.sides.map(function (o) { return o[0]; }).reverse().filter(function (id) { return id !== s[0]; });
+        c.id = s[0];
+        return;
+    }
 }
 
 function run(c) {
+    if (c.sides) pickSide(c);
     const w = c.id ? find(c.id) : null;
     switch (c.op) {
         case "move":
@@ -186,6 +208,11 @@ function run(c) {
         case "minimize":
             if (w) w.minimized = !!c.v;
             break;
+        case "raiseActive": {
+            const a = workspace.activeWindow;
+            if (a && !a.minimized && relevant(a) && workspace.raiseWindow) workspace.raiseWindow(a);
+            break;
+        }
         case "unmaximize":
             if (w) w.setMaximize(false, false);
             break;
@@ -193,12 +220,43 @@ function run(c) {
             if (w && workspace.raiseWindow) workspace.raiseWindow(w);
             break;
         case "focus":
-            // A cycle bubble swap rides along, so the client and its "Name · Active" bubble change in one frame.
+            // A change of stack names rides along, so the clients and their names change in one frame.
             if (c.hide) for (let i = 0; i < c.hide.length; i++) setOverlayShown(c.hide[i], false);
+            // From the back: the covers over sides with nobody, the clients on the monitor's other sides, the client that
+            // gets focus. One stack's spot can lie inside another's, and the client in use is never under the rest.
+            if (c.covers) for (let i = 0; i < c.covers.length; i++) {
+                const cover = overlayByTitle(c.covers[i]);
+                if (cover && workspace.raiseWindow) workspace.raiseWindow(cover);
+                setOverlayShown(c.covers[i], true);
+            }
+            if (c.with) for (let i = 0; i < c.with.length; i++) {
+                const beside = find(c.with[i]);
+                if (!beside) continue;
+                if (beside.minimized) beside.minimized = false;
+                if (workspace.raiseWindow) workspace.raiseWindow(beside);
+            }
+            if (w && w.minimized) w.minimized = false;
+            if (w && (c.with || c.covers) && workspace.raiseWindow) workspace.raiseWindow(w);
             if (w) workspace.activeWindow = w;
-            if (c.show) setOverlayShown(c.show, true);
+            if (c.show) for (let i = 0; i < c.show.length; i++) setOverlayShown(c.show[i], true);
             if (c.q) send("Result", { q: c.q, ok: !!w && workspace.activeWindow === w });
             break;
+        case "restoreBehind": {
+            // Restored and put back under the client in front within one script call, so it never shows on top.
+            // Whatever has focus by now (maybe another app) keeps it, and stays above both.
+            const front = find(c.front);
+            if (!w || !front || front.minimized) break;
+            const active = workspace.activeWindow;
+            const before = workspace.stackingOrder.slice();
+            w.minimized = false;
+            // Everything from the client in front upward goes back over it in the order it had: one stack's spot can lie
+            // inside another's, and a cover or another app may be up there.
+            if (workspace.raiseWindow)
+                for (let i = before.indexOf(front); i >= 0 && i < before.length; i++)
+                    if (before[i] !== w && !before[i].minimized) workspace.raiseWindow(before[i]);
+            if (active && workspace.activeWindow !== active) workspace.activeWindow = active;
+            break;
+        }
         case "close":
             if (w) w.closeWindow();
             break;
@@ -213,6 +271,7 @@ function run(c) {
             // here yet (LandMark hides and shows it once so KWin rereads its type), so the spot is kept and
             // applied when the window appears.
             overlays[c.title] = c.r;
+            covers[c.title] = !!c.cover;
             const all = workspace.windowList();
             for (let i = 0; i < all.length; i++) {
                 if (titleOf(all[i]) === c.title) {
@@ -258,7 +317,7 @@ workspace.windowRemoved.connect(function (w) {
         send("Gone", id);
     }
 });
-workspace.windowActivated.connect(function (w) { send("Active", w ? w.pid : 0); });
+workspace.windowActivated.connect(function (w) { send("Active", pidOf(w)); });
 workspace.screensChanged.connect(function () { send("Screens", screens()); });
 send("Hello", state());
 poll();

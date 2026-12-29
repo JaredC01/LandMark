@@ -13,8 +13,8 @@ public interface IAppShell : IDisposable
     /// <summary>The usable area changed (Windows taskbar, macOS menu bar or Dock).</summary>
     event Action? WorkAreaChanged;
 
-    /// <summary>A global hotkey was pressed (Reapply layout or Cycle stacked clients).</summary>
-    event Action<HotkeyAction>? HotkeyPressed;
+    /// <summary>A global hotkey was pressed (Reapply Layout, Cycle Stacked Clients, or a layout's own).</summary>
+    event Action<HotkeyId>? HotkeyPressed;
 
     /// <summary>A notification was clicked: a character name for "Assign", or null to open the window.</summary>
     event Action<string?>? NotificationActivated;
@@ -33,8 +33,11 @@ public interface IAppShell : IDisposable
     /// </summary>
     bool? TakeInstallerStartChoice();
 
-    /// <summary>Registers (or, with null, clears) one of the global hotkeys. False if another app owns it.</summary>
-    bool SetHotkey(HotkeyAction action, HotkeySetting? hotkey);
+    /// <summary>
+    /// Registers (or, with null, clears) one of the global hotkeys. False if another app owns it. The name is what
+    /// the hotkey does; KDE lists it in its shortcut settings.
+    /// </summary>
+    bool SetHotkey(HotkeyId id, HotkeySetting? hotkey, string name);
 
     /// <summary>Releases every hotkey while a new one is being recorded (the app sets them again afterwards).</summary>
     void SuspendHotkeys();

@@ -11,15 +11,16 @@ namespace LandMark.Demo;
 /// <summary>
 /// The README's combat alert picture: LandMark's real alert border (<see cref="CombatBorder"/>) on a plain stand-in
 /// for an EVE client (a dark sky, no game screen), as a stack shows it when a client behind is attacked: the Active
-/// client takes damage, and the one 1 away is neuted and has its turn.
+/// client takes damage, and the one 1 away is neuted.
 /// </summary>
 internal static class DemoCombat
 {
     public static string Snapshot(string path, CombatAlertSettings settings) =>
-        Render(path, settings, new HashSet<CombatEffect> { CombatEffect.Neut },
+        Render(path, settings, new HashSet<CombatEffect> { CombatEffect.Damage, CombatEffect.Neut }, [],
         [
-            new CombatTag("PvP Main · Active", CombatEffect.Damage, [CombatEffect.Damage], Dim: true),
-            new CombatTag("Logi Alt · 1 away", CombatEffect.Neut, [CombatEffect.Neut], Dim: false),
+            new StackColumn("PvP Main", 0, 2, [CombatEffect.Damage]),
+            new StackColumn("Logi Alt", 1, 2, [CombatEffect.Neut]),
+            new StackColumn("Scout", 2, 2, []),
         ]);
 
     /// <summary>Writes a game log line for a demo character into the demo's own log folder (never EVE's).</summary>
@@ -37,14 +38,14 @@ internal static class DemoCombat
     }
 
     /// <summary>Renders the first overlay the app would show right now (demo mode draws no real overlay windows).</summary>
-    public static string Overlay(string path, CombatAlertSettings settings, IReadOnlyList<(IReadOnlySet<CombatEffect> Effects, IReadOnlyList<CombatTag> Tags)> plans)
+    public static string Overlay(string path, CombatAlertSettings settings, IReadOnlyList<(IReadOnlySet<CombatEffect> Effects, IReadOnlyList<CombatTag> Tags, IReadOnlyList<StackColumn> Columns)> plans)
     {
         if (plans.Count == 0) return "No overlay to show right now.";
-        var (effects, tags) = plans[0];
-        return Render(path, settings, effects, tags);
+        var (effects, tags, columns) = plans[0];
+        return Render(path, settings, effects, tags, columns);
     }
 
-    private static string Render(string path, CombatAlertSettings settings, IReadOnlySet<CombatEffect> effects, IReadOnlyList<CombatTag> tags)
+    private static string Render(string path, CombatAlertSettings settings, IReadOnlySet<CombatEffect> effects, IReadOnlyList<CombatTag> tags, IReadOnlyList<StackColumn> columns)
     {
         const double w = 960, h = 540;
         var border = new CombatBorder
@@ -56,8 +57,9 @@ internal static class DemoCombat
             Glow = settings.Glow,
             CornerRadius = PlatformFactory.IsMac ? 16 : 0,
             Tags = tags,
+            Columns = columns,
             // As the real overlay: effect names along the top when there are no character tags.
-            Names = tags.Count == 0 && settings.ShowNames ? CombatEffects.All.Where(effects.Contains).ToList() : Array.Empty<CombatEffect>(),
+            Names = tags.Count == 0 && columns.Count == 0 && settings.ShowNames ? CombatEffects.All.Where(effects.Contains).ToList() : Array.Empty<CombatEffect>(),
         };
         var sky = new Border
         {

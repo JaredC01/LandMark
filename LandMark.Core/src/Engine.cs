@@ -223,8 +223,12 @@ public sealed partial class Engine : IDisposable
     }
 
     /// <summary>Creates a layout from the viewed one (copy, current EVE client positions, or empty) and views it.</summary>
-    public Layout CreateLayout(string name, LayoutStart start)
+    public Layout CreateLayout(string name, LayoutStart start) => CreateLayout(name, start, out _);
+
+    /// <param name="full">With current positions: see <see cref="Capture(Layout, out List{string})"/>.</param>
+    public Layout CreateLayout(string name, LayoutStart start, out List<string> full)
     {
+        full = [];
         var source = ViewedLayout;
         var layout = new Layout { Name = name };
         if (start != LayoutStart.Empty)
@@ -233,10 +237,11 @@ public sealed partial class Engine : IDisposable
             layout.IgnoreShowAll = new List<string>(source.IgnoreShowAll);
             layout.CombatOff = CopyCombat(source);
             layout.StackOrder = CopyStacks(source);
+            layout.CycleTogether = new List<string>(source.CycleTogether);
             CopyAudio(source, layout);
         }
         S.Layouts.Add(layout);
-        if (start == LayoutStart.CurrentPositions) Capture(layout);
+        if (start == LayoutStart.CurrentPositions) Capture(layout, out full);
         _viewed = layout;
         _store.Save();
         Changed?.Invoke();
@@ -248,7 +253,7 @@ public sealed partial class Engine : IDisposable
         var name = $"{source.Name} copy";
         for (int i = 2; S.Layouts.Any(l => string.Equals(l.Name, name, StringComparison.OrdinalIgnoreCase)); i++)
             name = $"{source.Name} copy {i}";
-        var layout = new Layout { Name = name, IgnoreShowAll = new List<string>(source.IgnoreShowAll), CombatOff = CopyCombat(source), StackOrder = CopyStacks(source) };
+        var layout = new Layout { Name = name, IgnoreShowAll = new List<string>(source.IgnoreShowAll), CombatOff = CopyCombat(source), StackOrder = CopyStacks(source), CycleTogether = new List<string>(source.CycleTogether) };
         foreach (var kv in source.Spots) layout.Spots[kv.Key] = kv.Value.Clone();
         CopyAudio(source, layout);
         S.Layouts.Add(layout);
@@ -273,7 +278,12 @@ public sealed partial class Engine : IDisposable
         if (S.Layouts.Count <= 1) return false;
         bool wasActive = layout == ActiveLayout;
         S.Layouts.Remove(layout);
-        if (wasActive) S.ActiveLayout = OrderedLayouts()[0].Name;
+        if (wasActive)
+        {
+            S.ActiveLayout = OrderedLayouts()[0].Name;
+            ForgetCycle();
+            _pointerAsked = new();
+        }
         if (_viewed == layout) _viewed = null;
         _store.Save();
         Changed?.Invoke();
@@ -305,6 +315,7 @@ public sealed partial class Engine : IDisposable
         _poll.Dispose();
         _settle.Dispose();
         _os.WindowChanged -= OnWindowEvent;
+        _toFront = null;
     }
 
     // ───────────────────────────── Window events ─────────────────────────────
@@ -328,19 +339,23 @@ public sealed partial class Engine : IDisposable
                     if (client == null && TryTrack(hwnd, initial: false) is { } shown) OnTitle(shown, _os.Title(hwnd));
                     break;
                 case WindowEvent.Destroyed:
+                    _restoring.Remove(hwnd);
                     if (client != null && _clients.Remove(hwnd)) Changed?.Invoke();
                     break;
                 case WindowEvent.MinimizeStart:
                     if (client != null)
                     {
                         client.Minimized = true;
+                        NoteAnswered(client);
                         Changed?.Invoke();
                     }
                     break;
                 case WindowEvent.MinimizeEnd:
                     if (client != null)
                     {
-                        OnRestored(client);
+                        // The poll may have seen the restore first: handling it twice would arm the restore guard over a pending placement.
+                        if (client.Minimized) OnRestored(client);
+                        else NoteAnswered(client);
                         Changed?.Invoke();
                     }
                     break;
@@ -467,6 +482,7 @@ public sealed partial class Engine : IDisposable
     private void OnRestored(TrackedClient c)
     {
         c.Minimized = false;
+        NoteAnswered(c);
         if (c.RestoringForPlacement) return; // LandMark restored it on purpose and moves it next.
         if (c.PendingPlacement)
         {
@@ -515,10 +531,13 @@ public sealed partial class Engine : IDisposable
         }
     }
 
+    /// <summary>LandMark is about to move this client on purpose: a guard still running from its restore must not move it back.</summary>
+    private static void DropGuard(TrackedClient c) => c.GuardUntil = default;
+
     private void GuardCheck(TrackedClient c)
     {
         if (!_clients.ContainsKey(c.Handle) || _os.IsMinimized(c.Handle)) return;
-        if (DateTime.UtcNow > c.GuardUntil.AddMilliseconds(250)) return;
+        if (c.GuardUntil == default || DateTime.UtcNow > c.GuardUntil.AddMilliseconds(250)) return;
         var r = _os.GetRect(c.Handle);
         if (r == c.GuardRect || c.GuardFixes >= 3) return;
         c.GuardFixes++;
@@ -576,6 +595,9 @@ public sealed partial class Engine : IDisposable
                 }
             }
 
+            foreach (var (h, until) in _restoring.ToList())
+                if (until < DateTime.UtcNow || !_clients.ContainsKey(h)) _restoring.Remove(h);
+
             if ((DateTime.UtcNow - _pidCacheReset).TotalSeconds > 60)
             {
                 _pidIsEve.Clear();
@@ -591,7 +613,11 @@ public sealed partial class Engine : IDisposable
                 bool iconic = _os.IsMinimized(c.Handle);
                 if (iconic)
                 {
-                    if (!c.Minimized) changed = true;
+                    if (!c.Minimized)
+                    {
+                        NoteAnswered(c);
+                        changed = true;
+                    }
                     c.Minimized = true;
                     continue;
                 }
@@ -871,7 +897,11 @@ public sealed partial class Engine : IDisposable
 
         c.PlacementVersion++;
         bool inPlace = !force && Near(VisibleRect(c.Handle, mode), t);
-        if (inPlace) RecordRect(c, _os.GetRect(c.Handle));
+        if (inPlace)
+        {
+            RecordRect(c, _os.GetRect(c.Handle));
+            c.GuardRect = c.LastNormalRect; // a guard still running now holds it here
+        }
         else if (!MoveTo(c, t, mode)) return PlaceResult.Skipped;
 
         c.PendingPlacement = false;
@@ -913,6 +943,7 @@ public sealed partial class Engine : IDisposable
             return PlaceResult.InPlace;
         }
 
+        DropGuard(c);
         // Stays minimized, nothing activated.
         if (!_os.SetRestoreRect(c.Handle, raw)) return PlaceResult.Deferred;
 
@@ -935,6 +966,7 @@ public sealed partial class Engine : IDisposable
     private bool MoveTo(TrackedClient c, Rectangle target, ClientMode mode)
     {
         var h = c.Handle;
+        DropGuard(c);
         c.IgnoreMovesUntil = DateTime.UtcNow.AddSeconds(1.5);
 
         if (mode == ClientMode.Windowed)
@@ -981,6 +1013,7 @@ public sealed partial class Engine : IDisposable
 
     private void MoveRaw(TrackedClient c, Rectangle raw, ClientMode mode)
     {
+        DropGuard(c);
         c.IgnoreMovesUntil = DateTime.UtcNow.AddSeconds(1.5);
         if (!SetPos(c.Handle, raw)) return;
         if (_os.GetRect(c.Handle) != raw) SetPos(c.Handle, raw);
@@ -1027,6 +1060,9 @@ public sealed partial class Engine : IDisposable
     public int ApplyLayout()
     {
         int moved = 0, inPlace = 0, restored = 0, movedMinimized = 0, deferred = 0;
+        ForgetCycle();
+        // Without Show All, this changes neither the order nor focus, so a press may finish.
+        if (S.RestoreMinimizedOnApply) EndPress();
         var fullscreen = new List<string>();
         foreach (var c in _clients.Values.ToList())
         {
@@ -1069,11 +1105,7 @@ public sealed partial class Engine : IDisposable
         {
             raised = _clients.Values.Count(c => _os.Exists(c.Handle) && FollowsShowAll(c) && ResolveMode(c) != ClientMode.Fullscreen
                                                  && (!_os.IsMinimized(c.Handle) || CanRestoreToPlace(c)));
-            Delay(restored > 0 ? 900 : 50, () =>
-            {
-                BringAllToFront(stackOneInFront: true);
-                FocusPrimaryClient();
-            });
+            BringAllToFrontSoon(restored > 0 ? 900 : 50, stackOneInFront: true, then: FocusPrimaryClient);
         }
 
         int total = moved + restored + movedMinimized;
@@ -1103,7 +1135,9 @@ public sealed partial class Engine : IDisposable
     private void RestoreThenPlace(TrackedClient c)
     {
         c.PendingPlacement = false;
+        DropGuard(c);
         c.RestoringForPlacement = true;
+        NoteRestoring(c);
         _os.Restore(c.Handle);
         Delay(600, () =>
         {
@@ -1216,6 +1250,7 @@ public sealed partial class Engine : IDisposable
 
     public void ForgetMonitor(string monitorId)
     {
+        foreach (var layout in S.Layouts) layout.CycleTogether.Remove(monitorId);
         foreach (var layout in S.Layouts)
             foreach (var key in layout.Spots.Where(kv => kv.Value.MonitorId == monitorId).Select(kv => kv.Key).ToList())
                 layout.Spots.Remove(key);
@@ -1227,6 +1262,7 @@ public sealed partial class Engine : IDisposable
         }
         foreach (var zone in Enum.GetValues<Zone>())
             _stackFront.Remove(StackKey(monitorId, zone));
+        Uncover(monitorId);
         S.Monitors.RemoveAll(m => m.Id == monitorId);
         foreach (var c in _clients.Values.Where(c => c.DisplacedFrom == monitorId))
             c.DisplacedFrom = null;
@@ -1321,6 +1357,7 @@ public sealed partial class Engine : IDisposable
                 return;
             }
             Monitors = now;
+            _covered.Clear();   // clients may be somewhere else now: the next press covers again where it's needed
             UpdateKnownMonitors();
             _settling = false;
 

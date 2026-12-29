@@ -44,13 +44,13 @@ internal sealed class DemoShell : IAppShell
 {
     public event Action? DisplaysChanged { add { } remove { } }
     public event Action? WorkAreaChanged { add { } remove { } }
-    public event Action<HotkeyAction>? HotkeyPressed { add { } remove { } }
+    public event Action<HotkeyId>? HotkeyPressed { add { } remove { } }
     public event Action<string?>? NotificationActivated { add { } remove { } }
     public void Start() { }
     public string StartAtLoginLabel => PlatformFactory.IsMac ? "Open at login" : PlatformFactory.IsLinux ? "Start at login" : "Start with Windows";
     public void SetStartAtLogin(bool enabled) { }
     public bool? TakeInstallerStartChoice() => null;
-    public bool SetHotkey(HotkeyAction action, HotkeySetting? hotkey) => true;
+    public bool SetHotkey(HotkeyId id, HotkeySetting? hotkey, string name) => true;
     public void SuspendHotkeys() { }
     public bool Notify(string title, string text, string? assignCharacter = null) => true;
     public void ClearNotifications() { }
@@ -189,7 +189,13 @@ internal sealed class DemoPlatform : IWindowPlatform
         if (_clients.TryGetValue(window, out var c)) _focusedPid = c.Pid;
         return true;
     }
-    public void FocusSoon(nint window) => Focus(window);
+    public void FocusSoon(nint window, IReadOnlyList<nint> alongside)
+    {
+        foreach (var w in alongside.Append(window)) Restore(w);
+        Focus(window);
+    }
+    public void CancelFocusSoon(IReadOnlyCollection<nint> windows) { }
+    public void RestoreBehind(nint window, nint front) => Restore(window);
 
     /// <summary>Puts pretend focus in a demo character's client (pipe command demo-focus).</summary>
     public bool FocusCharacter(string name)
@@ -225,7 +231,8 @@ internal sealed class DemoPlatform : IWindowPlatform
     public void PrepareOverlay(nint overlay) { }
     public void PlaceOverlay(nint overlay, Rectangle rect) { }
     public void SetOverlayShown(nint overlay, bool shown) { }
-    public void ShowOverlayWithFocus(nint client, nint show, IReadOnlyList<nint> hide) { }
+    public void PrepareCover(nint cover) { }
+    public void ShowOverlayWithFocus(nint client, OverlayChange change) { }
     public void Dispose() { }
 }
 #endif

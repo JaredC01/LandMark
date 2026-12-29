@@ -85,11 +85,23 @@ Root: HKCU; Subkey: "Software\LandMark"; ValueType: dword; ValueName: "Installer
 
 [Run]
 Filename: "{app}\LandMark.exe"; Description: "Launch LandMark"; Flags: nowait postinstall skipifsilent
+; An update LandMark started itself (/RELAUNCH=1): open it again, since Setup shows no pages to ask on.
+Filename: "{app}\LandMark.exe"; Flags: nowait; Check: Relaunch
 
 [Code]
 const
   LandMarkMutex = 'Local\LandMark.SingleInstance';
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+
+var
+  ClosedExe: String;
+  Installed: Boolean;
+
+// LandMark started this Setup to update itself.
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
 
 function WaitForLandMarkToClose(Seconds: Integer): Boolean;
 var
@@ -123,9 +135,26 @@ begin
   begin
     ExtractTemporaryFile('LandMark-close-helper.exe');
     AskLandMarkToClose(ExpandConstant('{tmp}\LandMark-close-helper.exe'));
-    if not WaitForLandMarkToClose(10) then
-      Result := 'LandMark is still running. Right-click its tray icon, choose Exit, then run Setup again.';
+    if WaitForLandMarkToClose(10) then
+      ClosedExe := ExpandConstant('{app}\LandMark.exe')
+    else
+      Result := 'LandMark is still running. Right-click its tray icon, choose Quit, then run Setup again.';
   end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    Installed := True;
+end;
+
+// An update that failed after closing LandMark: open the version that's still there.
+procedure DeinitializeSetup();
+var
+  ResultCode: Integer;
+begin
+  if Relaunch and (ClosedExe <> '') and (not Installed) and FileExists(ClosedExe) then
+    Exec(ClosedExe, '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
 end;
 
 // Before uninstalling: close LandMark so its file can be removed.
@@ -137,7 +166,7 @@ begin
     AskLandMarkToClose(ExpandConstant('{app}\LandMark.exe'));
     if not WaitForLandMarkToClose(10) then
     begin
-      MsgBox('LandMark is still running. Right-click its tray icon, choose Exit, then try again.', mbError, MB_OK);
+      MsgBox('LandMark is still running. Right-click its tray icon, choose Quit, then try again.', mbError, MB_OK);
       Result := False;
     end;
   end;
