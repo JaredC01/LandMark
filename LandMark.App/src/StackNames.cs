@@ -230,10 +230,11 @@ internal sealed class StackNames : IDisposable
             _hidden.IntersectWith(live);
             if (_views.Count > 0 != _focusTimer.IsEnabled) _focusTimer.IsEnabled = _views.Count > 0;
 
+            var blocked = _placement.BlockedAreas();
             foreach (var view in _views)
             {
                 var stack = view.Clients.Select(c => c.Handle).ToList();
-                foreach (var c in view.Clients) SyncStrip(view, c, stack);
+                foreach (var c in view.Clients) SyncStrip(view, c, stack, blocked);
                 if (!view.Together) continue;
                 if (!_covers.TryGetValue(view.Key, out var cover))
                 {
@@ -250,7 +251,7 @@ internal sealed class StackNames : IDisposable
 
     private static readonly IBrush CoverBack = new SolidColorBrush(Color.Parse("#0B0B0B"));
 
-    private void SyncStrip(StackView view, StackView.Entry client, IReadOnlyList<nint> stack)
+    private void SyncStrip(StackView view, StackView.Entry client, IReadOnlyList<nint> stack, List<System.Drawing.Rectangle> blocked)
     {
         if (!_strips.TryGetValue(client.Handle, out var strip))
         {
@@ -271,6 +272,9 @@ internal sealed class StackNames : IDisposable
             strip.Border.Columns = columns;
             strip.Border.InvalidateVisual();
         }
+        // Also while they're hidden, so they're in place before the next press or alert. Never over exclusive
+        // fullscreen: even an invisible window coming over it would end it.
+        if (strip.Window.Handle != 0 && strip.Window.Placed is { } at && !OverlayPlacement.IsBlocked(blocked, at)) _os.KeepOverlayOnTop(strip.Window.Handle);
         var rect = _placement.Frame(client.Handle, stack);
         if (rect.IsEmpty) return;
         // From the client's top edge to just under the names (they start 8 below the border or the title bar).

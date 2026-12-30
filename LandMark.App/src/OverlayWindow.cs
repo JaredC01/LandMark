@@ -58,7 +58,9 @@ internal sealed class OverlayWindow : Window
                 _os.PrepareOverlay(_handle);
             }
         }
-        if (_handle != 0) _os.PlaceOverlay(_handle, rect);
+        if (_handle == 0) return;
+        _os.PlaceOverlay(_handle, rect);
+        _os.KeepOverlayOnTop(_handle);
     }
 
     /// <summary>

@@ -236,10 +236,53 @@ public sealed class WindowsPlatform : IWindowPlatform
         SetShown(overlay, shown);
     }
 
-    public void ForgetOverlay(nint overlay) => _overlaySwap.Decided(overlay, null);
+    /// <summary>
+    /// Windows can leave an overlay marked always on top while normal windows are over it (found 2026-12-30 with stack
+    /// names made hours before; the taskbars of the other displays had sunk with them). Being made topmost again brings
+    /// it back. Nothing is moved while it's where it belongs, so other programs' overlays keep their place too. Doesn't
+    /// wait for any window's thread. Covers aren't always on top: they're the ones that take clicks. Never over
+    /// exclusive fullscreen: any window coming over it ends it.
+    /// </summary>
+    public void KeepOverlayOnTop(nint overlay)
+    {
+        if ((Native.GetExStyle(overlay) & Native.WS_EX_TRANSPARENT) == 0) return;
+        var at = Native.GetRect(overlay);
+        nint over = Above(overlay).FirstOrDefault(w => Shares(Native.GetFrameBounds(w) ?? Native.GetRect(w), at));
+        if (over == 0)
+        {
+            _lifted.TryRemove(overlay, out _);
+            return;
+        }
+        // Some of Windows' own panels stay over everything whatever is asked. Then, after three tries, it's only
+        // asked every 10 s, or LandMark would keep going over other programs' overlays for nothing.
+        long now = Environment.TickCount64;
+        int tries = _lifted.TryGetValue(overlay, out var last) && last.Under == over ? last.Tries : 0;
+        if (tries >= 3 && now - last.At < 10_000) return;
+        if (ExclusiveFullscreenArea() is { } full && Shares(full, at)) return;
+        _lifted[overlay] = (over, now, tries + 1);
+        PlaceBehindSoon(overlay, Native.HWND_TOPMOST);
+    }
 
-    private static void SetShown(nint overlay, bool shown) =>
+    /// <summary>Overlays put back on top and not seen there since: the window that was over each, when, and how often in a row.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, (nint Under, long At, int Tries)> _lifted = new();
+
+    private static bool Shares(Rectangle a, Rectangle b)
+    {
+        var shared = Rectangle.Intersect(a, b);
+        return shared.Width > 16 && shared.Height > 16;
+    }
+
+    public void ForgetOverlay(nint overlay)
+    {
+        _overlaySwap.Decided(overlay, null);
+        _lifted.TryRemove(overlay, out _);
+    }
+
+    private void SetShown(nint overlay, bool shown)
+    {
         Native.SetLayeredWindowAttributes(overlay, 0, shown ? (byte)255 : (byte)0, Native.LWA_ALPHA);
+        if (shown) KeepOverlayOnTop(overlay);
+    }
 
     private readonly OverlaySwap _overlaySwap = new();
 
@@ -311,8 +354,7 @@ public sealed class WindowsPlatform : IWindowPlatform
     private static bool Overlap(nint a, nint b)
     {
         if (Native.IsIconic(b)) return true;
-        var shared = Rectangle.Intersect(Native.GetFrameBounds(a) ?? Native.GetRect(a), Native.GetFrameBounds(b) ?? Native.GetRect(b));
-        return shared.Width > 16 && shared.Height > 16;
+        return Shares(Native.GetFrameBounds(a) ?? Native.GetRect(a), Native.GetFrameBounds(b) ?? Native.GetRect(b));
     }
 
     /// <summary>Topmost, then straight back to normal: lifts it to the top of the normal windows without activating it.</summary>
@@ -855,12 +897,12 @@ public sealed class WindowsPlatform : IWindowPlatform
         int guard = 0;
         for (var h = Native.GetWindow(window, Native.GW_HWNDPREV); h != IntPtr.Zero && guard++ < 1000; h = Native.GetWindow(h, Native.GW_HWNDPREV))
         {
-            if (!Native.IsWindowVisible(h) || Native.IsIconic(h) || Native.IsCloaked(h)) continue;
+            if (!Native.IsWindowVisible(h) || Native.IsIconic(h)) continue;
             long ex = Native.GetExStyle(h);
             // Always-on-top windows don't count: they're overlays (often invisible, like display-utility
             // snap zones), and no normal window can be brought above them anyway.
             if ((ex & Native.WS_EX_TOPMOST) != 0) continue;
-            if ((ex & Native.WS_EX_TRANSPARENT) != 0 || Native.IsNearlyInvisible(h)) continue;
+            if ((ex & Native.WS_EX_TRANSPARENT) != 0 || Native.IsNearlyInvisible(h) || Native.IsCloaked(h)) continue;   // the slowest question last
             if ((ex & Native.WS_EX_NOACTIVATE) != 0 && Native.ProcessIdOf(h) == (uint)Environment.ProcessId) continue;   // LandMark's own dark cover
             yield return h;
         }

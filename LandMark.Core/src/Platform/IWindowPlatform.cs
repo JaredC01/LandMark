@@ -207,6 +207,12 @@ public interface IWindowPlatform : IDisposable
     /// </summary>
     void SetOverlayShown(nint overlay, bool shown);
 
+    /// <summary>
+    /// Puts an overlay back on top if it has sunk under a normal window. Only Windows lets that happen: it can keep
+    /// calling a window always on top while other apps' windows are over it.
+    /// </summary>
+    void KeepOverlayOnTop(nint overlay) { }
+
     /// <summary>The overlay is about to close: a change of names or covers that's still waiting leaves it out.</summary>
     void ForgetOverlay(nint overlay) { }
 
