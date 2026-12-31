@@ -63,6 +63,8 @@ public sealed class WindowsPlatform : IWindowPlatform
             Native.EVENT_SYSTEM_FOREGROUND => WindowEvent.Foreground,
             _ => null,
         };
+        // Down, perhaps up again before anyone looked, or gone.
+        if (e is WindowEvent.MinimizeEnd or WindowEvent.Destroyed || (e == WindowEvent.MinimizeStart && Native.IsIconic(hwnd))) _leaving.TryRemove(hwnd, out _);
         if (e is { } we) WindowChanged?.Invoke(hwnd, we);
     }
 
@@ -93,7 +95,8 @@ public sealed class WindowsPlatform : IWindowPlatform
     public bool Exists(nint h) => Native.IsWindow(h);
     public uint ProcessId(nint h) => Native.ProcessIdOf(h);
     public string Title(nint h) => Native.GetTitle(h);
-    public bool IsMinimized(nint h) => Native.IsIconic(h);
+    /// <summary>One that's about to be minimized behind its stack counts already: whatever brings it back has to undo that too.</summary>
+    public bool IsMinimized(nint h) => Native.IsIconic(h) || Leaving(h);
     public bool IsMaximized(nint h) => Native.IsZoomed(h);
     public Rectangle GetRect(nint h) => Native.GetRect(h);
 
@@ -185,19 +188,65 @@ public sealed class WindowsPlatform : IWindowPlatform
     // ───────────────────────────── Show, hide, stack, focus ─────────────────────────────
 
     /// <summary>
-    /// A client that's still minimized here is on its way back (FocusSoon, RestoreBehind): this waits in the same
-    /// queue as that restore, so it runs after it.
+    /// A client that's still minimized here (or about to be) is on its way back (FocusSoon, RestoreBehind): this waits in
+    /// the same queue as that restore, so it runs after it.
     /// </summary>
     public void Minimize(nint h, ClientMode mode)
     {
-        if (Native.IsIconic(h)) Native.ShowWindowAsync(h, Native.SW_MINIMIZE);
+        if (IsMinimized(h))
+        {
+            _minimizeWaits[h] = Environment.TickCount64;
+            Native.ShowWindowAsync(h, Native.SW_MINIMIZE);
+        }
         else Native.ShowWindow(h, Native.SW_MINIMIZE);
     }
 
     public void Restore(nint h)
     {
         lock (_focusLock) _hid.Remove(h);
-        Native.ShowWindow(h, Native.SW_SHOWNOACTIVATE);
+        // Still to be minimized: this waits behind that in the client's queue. A direct call would overtake it.
+        bool waits = _minimizeWaits.TryRemove(h, out var asked) && Environment.TickCount64 - asked < 3000;
+        if (waits || Leaving(h)) Native.ShowWindowAsync(h, Native.SW_SHOWNOACTIVATE);
+        else Native.ShowWindow(h, Native.SW_SHOWNOACTIVATE);
+    }
+
+    /// <summary>Clients whose request to minimize waits in their queue behind one to come back, and since when.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, long> _minimizeWaits = new();
+
+    public void RestoreSoon(nint h)
+    {
+        lock (_focusLock) _hid.Remove(h);
+        Native.ShowWindowAsync(h, Native.SW_SHOWNOACTIVATE);
+    }
+
+    /// <summary>EVE draws a client behind another at full speed (14.5% of the graphics card against 15% in view, measured 2026-12-30).</summary>
+    public bool CoveredClientsKeepDrawing => true;
+
+    /// <summary>
+    /// The request waits in the client's own queue: a client that's loading can take seconds to answer. A press on it
+    /// meanwhile must not take it for one that stays up (<see cref="Leaving"/>).
+    /// </summary>
+    public bool PutAway(nint h, ClientMode mode)
+    {
+        if (Native.GetForegroundWindow() == h) return false;
+        if (Native.IsIconic(h)) return true;
+        _leaving[h] = Environment.TickCount64;
+        Native.ShowWindowAsync(h, Native.SW_SHOWMINNOACTIVE);
+        return true;
+    }
+
+    /// <summary>Clients asked to minimize behind their stack, and when.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, long> _leaving = new();
+
+    public bool StillToMinimize(nint h) => Leaving(h);
+
+    /// <summary>Whether a client was asked to minimize behind its stack and hasn't yet.</summary>
+    private bool Leaving(nint h)
+    {
+        if (!_leaving.TryGetValue(h, out var asked)) return false;
+        if (!Native.IsIconic(h) && Environment.TickCount64 - asked < 3000) return true;
+        _leaving.TryRemove(h, out _);
+        return false;
     }
 
     /// <summary>
@@ -466,7 +515,7 @@ public sealed class WindowsPlatform : IWindowPlatform
         lock (_focusLock)
         {
             _focusFrom = from;
-            _focusFromHidden = Native.IsIconic(from) || (now - _hidAt < 1000 && (from == 0 || _hid.Contains(from)));
+            _focusFromHidden = IsMinimized(from) || (now - _hidAt < 1000 && (from == 0 || _hid.Contains(from)));
             NoteGave(h);
             _focusAlong = alongside.ToArray();
             _focusNext = _focusTarget = h;
@@ -502,6 +551,9 @@ public sealed class WindowsPlatform : IWindowPlatform
     {
         // Clients of presses that newer ones overtook, also the ones beside the focused client: they may still come up.
         var before = new HashSet<nint>();
+        // Those of them that were being brought back: Windows can hand focus to one as it comes up.
+        var coming = new HashSet<nint>();
+        var watch = new FocusWatch(before, coming);
         while (true)
         {
             _focusWake.WaitOne();
@@ -521,7 +573,7 @@ public sealed class WindowsPlatform : IWindowPlatform
                 var sw = Stopwatch.StartNew();
                 long restored = 0;
                 nint[] along = [];
-                var back = new HashSet<nint>();   // clients this press brings back
+                var back = watch.Back;   // clients this press brings back
                 // Whether something newer took over: a press (when these clients finish restoring, they go behind its
                 // clients), or a hide or Apply Layout (nothing more to do).
                 bool TakenOver()
@@ -533,9 +585,11 @@ public sealed class WindowsPlatform : IWindowPlatform
                         if (newer == 0)
                         {
                             before.Clear();
+                            coming.Clear();
                             return true;
                         }
                         before.UnionWith(along.Prepend(h));
+                        coming.UnionWith(back);
                         foreach (var late in back)
                             if (late != newer && !newest.Contains(late)) PlaceBehindSoon(late, newest.Length > 0 ? newest[0] : newer);
                         return true;
@@ -544,29 +598,17 @@ public sealed class WindowsPlatform : IWindowPlatform
                 // The window the user went to since the press, or 0. Not one LandMark brought forward, nor the one Windows
                 // picks by itself when the window in front was hidden or closed: any other after that is the user's.
                 // With nothing in front at the press, a window that comes up at once was already on its way.
-                nint picked = 0, candidate = 0;
-                long candidateAt = 0;
+                watch.Press(h, from);
                 bool WindowsMayPick() => fromHidden || (from == 0 ? sw.ElapsedMilliseconds < 200 : !Native.IsWindowVisible(from) || Native.IsIconic(from));
-                bool Expected(nint now)
-                {
-                    if (now == 0 || now == h || now == from || now == picked || back.Contains(now) || before.Contains(now) || along.Contains(now)) return true;
-                    long ms = Environment.TickCount64;
-                    lock (_focusLock)
-                        return (_gave.TryGetValue(now, out var at) && ms - at < 700) || (ms - _hidAt < 1000 && _hid.Contains(now));
-                }
                 nint UserIn()
                 {
+                    watch.Look(IsMinimized, Milliseconds());   // also while the client to focus takes longer
                     var now = Native.GetForegroundWindow();
-                    if (Expected(now))
-                    {
-                        candidate = 0;   // it didn't stay
-                        return 0;
-                    }
-                    if (picked != 0 || !(now == candidate || WindowsMayPick())) return now;
-                    // Only once it stays: on the way there, others can be in front in passing.
-                    if (now != candidate) (candidate, candidateAt) = (now, sw.ElapsedMilliseconds);
-                    else if (sw.ElapsedMilliseconds - candidateAt >= 20) picked = now;
-                    return 0;
+                    long ms = Environment.TickCount64;
+                    bool given;
+                    lock (_focusLock)
+                        given = (_gave.TryGetValue(now, out var at) && ms - at < 700) || (ms - _hidAt < 1000 && _hid.Contains(now));
+                    return watch.User(now, given, WindowsMayPick(), Milliseconds());
                 }
                 // The same once it has lasted a moment: Windows puts windows of its own in front in passing.
                 nint UserWentTo()
@@ -584,18 +626,38 @@ public sealed class WindowsPlatform : IWindowPlatform
                     return 0;
                 }
                 nint went = 0;
+                // Put away a moment ago and still to be minimized: it comes back from that, or it would go down with focus.
+                long asked = _leaving.TryGetValue(h, out var since) ? since : 0;
+                while (Leaving(h) && Volatile.Read(ref _focusId) == id)
+                {
+                    UserIn();   // notes what Windows picks
+                    Thread.Sleep(2);
+                }
+                if (asked != 0 && Environment.TickCount64 - asked >= 3000 && !Native.IsIconic(h) && Volatile.Read(ref _focusId) == id)
+                {
+                    // Not answering, and it still has that request waiting.
+                    Log.Write("Cycle stacked clients: the client didn't answer within 3 seconds, so it wasn't given focus.");
+                    _overlaySwap.Drop([h], SetShown, change);
+                    continue;
+                }
                 if (Native.IsIconic(h))
                 {
                     // Not ShowWindow: it waits until EVE has finished restoring, and a hung client would block every later press.
                     // Asked for inside the lock, so a hide either stops it here or queues its minimize behind it.
                     lock (_focusLock)
                     {
-                        if (_focusId != id) continue;
-                        back.Add(h);
+                        if (_focusId != id)
+                        {
+                            if (_focusTarget != 0) continue;
+                            before.Clear();   // hidden: nothing of the presses before is still to come up
+                            coming.Clear();
+                            continue;
+                        }
+                        watch.BringBack(h);
                         Native.ShowWindowAsync(h, Native.SW_SHOWNOACTIVATE);
                         along = _focusAlong;
                         foreach (var a in along)
-                            if (Native.IsIconic(a) && back.Add(a)) Native.ShowWindowAsync(a, Native.SW_SHOWNOACTIVATE);
+                            if ((Native.IsIconic(a) || Leaving(a)) && watch.BringBack(a)) Native.ShowWindowAsync(a, Native.SW_SHOWNOACTIVATE);
                     }
                     while (Native.IsIconic(h) && Volatile.Read(ref _focusId) == id && sw.ElapsedMilliseconds < 3000)
                     {
@@ -627,7 +689,7 @@ public sealed class WindowsPlatform : IWindowPlatform
                     TakenOver();
                     continue;
                 }
-                var keep = new FocusKeeper();
+                var keep = new FocusKeeper(watch);
                 if (!ok && went == 0) went = UserWentTo();
                 // This may wait for the client, so not if it has stopped answering.
                 bool MayAsk() => Volatile.Read(ref _focusId) == id && !Native.IsIconic(h) && !Native.IsHungAppWindow(h) && UserIn() == 0;
@@ -644,10 +706,11 @@ public sealed class WindowsPlatform : IWindowPlatform
                 {
                     along = _focusId == id ? _focusAlong : [];
                     foreach (var a in along)
-                        if (Native.IsIconic(a) && back.Add(a)) Native.ShowWindowAsync(a, Native.SW_SHOWNOACTIVATE);
+                        if ((Native.IsIconic(a) || Leaving(a)) && watch.BringBack(a)) Native.ShowWindowAsync(a, Native.SW_SHOWNOACTIVATE);
                 }
+                var late = back.Union(coming).Where(w => w != h).ToHashSet();
                 bool? risen = null;
-                bool Risen() => risen ??= went == 0 && WaitForRise(h, back, id, rises, before, keep);
+                bool Risen() => risen ??= went == 0 && WaitForRise(h, late, id, rises, before, keep);
                 // The window the user went to since, or 0: this press then stays under it.
                 nint Elsewhere() => went != 0 ? went : !ok ? UserIn() : keep.Over && Native.GetForegroundWindow() is var now && now != h ? now : 0;
                 var covers = new List<nint>();
@@ -671,10 +734,18 @@ public sealed class WindowsPlatform : IWindowPlatform
                 if (!ok || sw.ElapsedMilliseconds > 50)
                     Log.Write($"Cycle stacked clients: focus took {sw.ElapsedMilliseconds} ms{(restored > 0 ? $", {restored} of them restoring the client" : "")}{(ok ? "" : went != 0 ? " (not given: the user had gone to another window)" : " (refused; raised instead)")}.");
                 before.ExceptWith(along.Prepend(h));
-                if (went == 0 && (before.Count > 0 || along.Length > 1 || back.Count > 0 || (covers.Count > 0 && along.Length > 0))) StayOver(h, along, back, id, before, covers, keep);
+                if (went == 0 && (before.Count > 0 || along.Length > 1 || back.Count > 0 || (covers.Count > 0 && along.Length > 0))) StayOver(h, along, late, id, before, covers, keep);
                 lock (_focusLock)
-                    if (_focusId == id || _focusTarget == 0) before.Clear();   // nothing newer, or hidden
-                    else before.UnionWith(along.Prepend(h));
+                    if (_focusId == id || _focusTarget == 0)   // nothing newer, or hidden
+                    {
+                        before.Clear();
+                        coming.Clear();
+                    }
+                    else
+                    {
+                        before.UnionWith(along.Prepend(h));
+                        coming.UnionWith(back);
+                    }
             }
             catch (Exception ex)
             {
@@ -739,7 +810,7 @@ public sealed class WindowsPlatform : IWindowPlatform
         var covered = new long[covers.Count];
         var all = before.Concat(along).Concat(covers).Append(h).ToHashSet();
         var topmost = new Dictionary<nint, long>();
-        while (sw.ElapsedMilliseconds < 300 && Volatile.Read(ref _focusId) == id)
+        while ((sw.ElapsedMilliseconds < 300 || keep.Watch.ElapsedMilliseconds < keep.Until) && Volatile.Read(ref _focusId) == id)
         {
             KeepFocus(h, back, id, keep);
             // Nothing that could still go wrong.
@@ -793,29 +864,36 @@ public sealed class WindowsPlatform : IWindowPlatform
     /// <summary>
     /// Windows can say yes to focus for a client that's just coming back and then give it to one restored along with it
     /// (stand-ins, right after everything was hidden). Asks again, at most every 20 ms, but only while focus is on one of
-    /// those. Over once the client has kept focus for a moment, after 0.3 s, or when the user or LandMark gave it to
-    /// anything else: from then on, a change is the user's.
+    /// those. Over once the client has kept focus for a moment with all of them up, after 0.3 s (longer while one is still
+    /// to come up), or when the user or LandMark gave it to anything else: from then on, a change is the user's.
     /// </summary>
     private void KeepFocus(nint h, HashSet<nint> back, int id, FocusKeeper keep)
     {
         if (keep.Over) return;
         long ms = keep.Watch.ElapsedMilliseconds;
+        // The ones still to come up, each until it has: later, going down again is another matter.
+        keep.Coming ??= back.ToHashSet();
+        keep.Coming.RemoveWhere(w => !IsMinimized(w));
+        keep.Focus.Look(IsMinimized, Milliseconds());
+        if (keep.Coming.Count > 0 && ms < 1000) keep.Until = Math.Max(keep.Until, ms + 100);
         var now = Native.GetForegroundWindow();
         if (now == h)
         {
             keep.Had = true;
+            keep.Focus.Arrived();
             if (keep.Since < 0) keep.Since = ms;
-            keep.Over = ms - keep.Since >= 60;
+            keep.Over = ms - keep.Since >= 60 && (keep.Coming.Count == 0 ? ms >= keep.Until - 40 : ms >= 1000);
             return;
         }
         keep.Since = -1;
-        if (ms >= 300)
+        if (ms >= Math.Max(300, keep.Until))
         {
             keep.Over = true;
             return;
         }
         if (now == 0) return;   // in between
-        if (!back.Contains(now))
+        // A client takes focus by itself only as it comes up. Later than that (nobody clicks this soon), the user went to it.
+        if (!back.Contains(now) || !keep.Focus.ByItself(now, Milliseconds()))
         {
             // Right after the request, the window before may still be the one in front.
             keep.Over = keep.Had || ms > 100;
@@ -832,7 +910,10 @@ public sealed class WindowsPlatform : IWindowPlatform
         keep.Asked = ms;
     }
 
-    private sealed class FocusKeeper
+    /// <summary>Finer than <see cref="Environment.TickCount64"/>, which can be 16 ms behind.</summary>
+    private static long Milliseconds() => (long)Stopwatch.GetElapsedTime(0).TotalMilliseconds;
+
+    private sealed class FocusKeeper(FocusWatch focus)
     {
         public readonly Stopwatch Watch = Stopwatch.StartNew();
         /// <summary>Since when the client has focus, and when it was last asked for again (ms; -1: not).</summary>
@@ -840,6 +921,10 @@ public sealed class WindowsPlatform : IWindowPlatform
         /// <summary>It had focus at least once.</summary>
         public bool Had;
         public bool Over;
+        /// <summary>Clients restored along with it that aren't up yet, and how long to look after focus because of them (ms).</summary>
+        public HashSet<nint>? Coming;
+        public readonly FocusWatch Focus = focus;
+        public long Until;
     }
 
     /// <summary>Lifts a client that has focus over one of these, at most every 20 ms: it may take a frame.</summary>

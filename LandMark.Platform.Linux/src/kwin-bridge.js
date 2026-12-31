@@ -208,6 +208,10 @@ function run(c) {
         case "minimize":
             if (w) w.minimized = !!c.v;
             break;
+        case "putAway":
+            // Behind its stack's front. Not if the user went to it just now.
+            if (w && w !== workspace.activeWindow) w.minimized = true;
+            break;
         case "raiseActive": {
             const a = workspace.activeWindow;
             if (a && !a.minimized && relevant(a) && workspace.raiseWindow) workspace.raiseWindow(a);

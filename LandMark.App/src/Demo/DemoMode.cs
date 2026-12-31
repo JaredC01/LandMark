@@ -140,6 +140,7 @@ internal sealed class DemoPlatform : IWindowPlatform
     public event Action<nint, WindowEvent>? WindowChanged { add { } remove { } }
     public void StartEvents() { }
     public bool FixedWindowFillsDisplay => Mac;
+    public bool CoveredClientsKeepDrawing => !Mac;
 
     /// <summary>Full screen is composited here: an overlay over it costs nothing.</summary>
     public bool CoveringEndsFullscreen => false;

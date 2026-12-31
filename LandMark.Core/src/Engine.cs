@@ -48,6 +48,28 @@ public sealed class TrackedClient
     /// <summary>LandMark changed this client's restore position while it was minimized.</summary>
     public bool MovedWhileMinimized { get; set; }
 
+    /// <summary>
+    /// Minimized only because another client is in front of its stack, not because the user hid it: it counts as shown
+    /// there, and LandMark brings it back when it isn't behind that one any more.
+    /// </summary>
+    public bool PutAway { get; set; }
+
+    /// <summary>
+    /// LandMark asked it to come back and it hasn't been seen up since, however long it takes. Seen down meanwhile, that's
+    /// still about an older request. Only where clients behind a stack are minimized.
+    /// </summary>
+    internal bool ComingBack { get; set; }
+
+    /// <summary>
+    /// LandMark asked it to come back and hasn't asked it to minimize since. That it was seen up proves nothing (it may
+    /// have been an older request), so only a newer minimize ends this. Nothing but hiding goes by it, and there it costs
+    /// at most a minimize too many.
+    /// </summary>
+    internal bool AskedUp { get; set; }
+
+    /// <summary>A character just logged in to it, and it's about to be moved to that one's spot.</summary>
+    internal bool LoginPending { get; set; }
+
     /// <summary>The last visibility reported, so a change to Behind is logged once, not every second.</summary>
     public ClientVisibility? LastVisibility { get; set; }
     public List<(DateTime At, Rectangle Rect)> History { get; } = new();
@@ -95,6 +117,12 @@ public sealed partial class Engine : IDisposable
 
     /// <summary>Clients, monitors, or layouts changed; the UI should refresh.</summary>
     public event Action? Changed;
+    /// <summary>
+    /// Clients were minimized or came back, where that happens with every switch between stacked clients
+    /// (<see cref="IWindowPlatform.CoveredClientsKeepDrawing"/>); elsewhere that's <see cref="Changed"/> too.
+    /// Names over stacks follow at once, LandMark's window can wait.
+    /// </summary>
+    public event Action? ShownChanged;
     /// <summary>A character was seen for the first time and has no spot.</summary>
     public event Action<string>? NewCharacter;
     /// <summary>A status message. The flag says whether it deserves a notification.</summary>
@@ -301,6 +329,8 @@ public sealed partial class Engine : IDisposable
         Monitors = MonitorList.Normalize(_os.GetMonitors());
         UpdateKnownMonitors();
         ScanWindows(initial: true);
+        // Stacks with a client up from before: the minimized ones there are behind it.
+        foreach (var c in _clients.Values.Where(c => !c.Minimized).ToList()) NoteCameUp(c);
 
         _os.WindowChanged += OnWindowEvent;
         _os.StartEvents();
@@ -316,6 +346,7 @@ public sealed partial class Engine : IDisposable
         _settle.Dispose();
         _os.WindowChanged -= OnWindowEvent;
         _toFront = null;
+        _tend = null;
     }
 
     // ───────────────────────────── Window events ─────────────────────────────
@@ -340,14 +371,25 @@ public sealed partial class Engine : IDisposable
                     break;
                 case WindowEvent.Destroyed:
                     _restoring.Remove(hwnd);
-                    if (client != null && _clients.Remove(hwnd)) Changed?.Invoke();
+                    if (client != null && _clients.Remove(hwnd))
+                    {
+                        NoteGone(client);
+                        Changed?.Invoke();
+                    }
+                    break;
+                case WindowEvent.Foreground:
+                    // The user went to a client that's still to be minimized behind its stack: once it goes down, the
+                    // system may have given focus to another, and nothing would tell of it any more.
+                    // Asked of the system: the regular look may have noted it as minimized already.
+                    if (client is { PutAway: true } && (!client.Minimized || _os.StillToMinimize(hwnd))) BringBackInUse();
                     break;
                 case WindowEvent.MinimizeStart:
                     if (client != null)
                     {
                         client.Minimized = true;
-                        NoteAnswered(client);
-                        Changed?.Invoke();
+                        NoteAnswered(client, up: false);
+                        NoteWentDown(client);
+                        (OneUp ? ShownChanged : Changed)?.Invoke();
                     }
                     break;
                 case WindowEvent.MinimizeEnd:
@@ -355,8 +397,8 @@ public sealed partial class Engine : IDisposable
                     {
                         // The poll may have seen the restore first: handling it twice would arm the restore guard over a pending placement.
                         if (client.Minimized) OnRestored(client);
-                        else NoteAnswered(client);
-                        Changed?.Invoke();
+                        else NoteAnswered(client, up: true);
+                        (OneUp ? ShownChanged : Changed)?.Invoke();
                     }
                     break;
             }
@@ -436,7 +478,8 @@ public sealed partial class Engine : IDisposable
             if (title.Trim() == "EVE") c.AwaitingLogin = true;
             return;
         }
-        bool same = string.Equals(ch, c.Character, StringComparison.OrdinalIgnoreCase);
+        var was = c.Character;
+        bool same = string.Equals(ch, was, StringComparison.OrdinalIgnoreCase);
         if (same && !c.AwaitingLogin) return;
 
         if (!same)
@@ -455,12 +498,16 @@ public sealed partial class Engine : IDisposable
             c.AwaitingLogin = false;
             if (!S.Paused && SpotFor(ch) != null)
             {
+                c.LoginPending = true;
                 Delay(750, () =>
                 {
+                    c.LoginPending = false;
                     if (!_clients.ContainsKey(c.Handle) || c.Character == null) return;
                     if (SpotFor(c.Character) is not { } spot) return;
                     Log.Write($"{c.Character} logged in; placing the window at its spot.");
                     if (PlaceClient(c, spot) == PlaceResult.Deferred) c.PendingPlacement = true;
+                    NoteJoined(c);
+                    if (!same && was != null && !c.Minimized) NoteLeft(was);
                 });
             }
         }
@@ -482,7 +529,8 @@ public sealed partial class Engine : IDisposable
     private void OnRestored(TrackedClient c)
     {
         c.Minimized = false;
-        NoteAnswered(c);
+        NoteAnswered(c, up: true);
+        NoteCameUp(c);
         if (c.RestoringForPlacement) return; // LandMark restored it on purpose and moves it next.
         if (c.PendingPlacement)
         {
@@ -590,7 +638,7 @@ public sealed partial class Engine : IDisposable
             {
                 if (!_os.Exists(h))
                 {
-                    _clients.Remove(h);
+                    if (_clients.Remove(h, out var gone)) NoteGone(gone);
                     changed = true;
                 }
             }
@@ -615,12 +663,14 @@ public sealed partial class Engine : IDisposable
                 {
                     if (!c.Minimized)
                     {
-                        NoteAnswered(c);
+                        c.Minimized = true;
+                        NoteAnswered(c, up: false);
+                        NoteWentDown(c);
                         changed = true;
                     }
-                    c.Minimized = true;
                     continue;
                 }
+                c.ComingBack = false;
                 if (c.Minimized)
                 {
                     OnRestored(c);
@@ -654,6 +704,7 @@ public sealed partial class Engine : IDisposable
             }
 
             NoteStackFront();
+            if (_tend == null) TendStacks();   // whatever no event told of
             if (changed) Changed?.Invoke();
         }
         catch (Exception ex)
@@ -1064,15 +1115,41 @@ public sealed partial class Engine : IDisposable
         // Without Show All, this changes neither the order nor focus, so a press may finish.
         if (S.RestoreMinimizedOnApply) EndPress();
         var fullscreen = new List<string>();
+        var picks = StackPicks(stackOneInFront: true, showing: S.RestoreMinimizedOnApply);
+        foreach (var (key, pick) in picks) _stackFront[key] = pick.Character!;
         foreach (var c in _clients.Values.ToList())
         {
-            if (c.Character == null || SpotFor(c.Character) is not { } spot) continue;
+            if (c.Character == null) continue;
+            if (SpotFor(c.Character) is not { } spot)
+            {
+                // Behind a stack in the layout before, and with no spot in this one: it's up again, where it was.
+                if (PutAwayByUs(c) && _os.IsMinimized(c.Handle))
+                {
+                    NoteRestoring(c);
+                    _os.Restore(c.Handle);
+                    restored++;
+                }
+                continue;
+            }
 
             if (_os.IsMinimized(c.Handle))
             {
+                // Another one comes forward in its stack: this one gets its spot, and stays minimized behind it.
+                if (StaysBehind(c, picks))
+                {
+                    if (S.RestoreMinimizedOnApply && FollowsShowAll(c)) c.PutAway = true;
+                    switch (PlaceMinimized(c, spot))
+                    {
+                        case PlaceResult.Placed when c.PutAway: moved++; break;
+                        case PlaceResult.Placed: movedMinimized++; break;
+                        case PlaceResult.InPlace: inPlace++; break;
+                        case PlaceResult.Deferred: c.PendingPlacement = true; deferred++; break;
+                    }
+                    continue;
+                }
                 // Included clients may be restored (Show All when applying a layout). Skipped ones never are: they stay minimized
                 // and only their restore position changes, if it needs to.
-                if (FollowsShowAll(c) && CanRestoreToPlace(c))
+                if ((FollowsShowAll(c) && CanRestoreToPlace(c)) || PutAwayByUs(c))
                 {
                     RestoreThenPlace(c);
                     restored++;
@@ -1107,6 +1184,8 @@ public sealed partial class Engine : IDisposable
                                                  && (!_os.IsMinimized(c.Handle) || CanRestoreToPlace(c)));
             BringAllToFrontSoon(restored > 0 ? 900 : 50, stackOneInFront: true, then: FocusPrimaryClient);
         }
+
+        TendStacksSoon();   // with Show All, once everyone is in front
 
         int total = moved + restored + movedMinimized;
         var msg = $"\"{ActiveLayout.Name}\" applied. {total} client{Plural(total)} moved";
@@ -1190,11 +1269,12 @@ public sealed partial class Engine : IDisposable
         var r = PlaceClient(c, spot);
         if (r == PlaceResult.Fullscreen || (r == PlaceResult.Deferred && ResolveMode(c) == ClientMode.Fullscreen))
             return FullscreenNote(new[] { S.DisplayName(name) });
+        if (r is PlaceResult.Placed or PlaceResult.InPlace) NoteJoined(c);
         if (r == PlaceResult.Placed) return $"{name} moved to its spot.";
         if (r == PlaceResult.InPlace) return $"{name} is already in its spot.";
         if (r == PlaceResult.Deferred)
         {
-            if (CanRestoreToPlace(c))
+            if (FrontOver(c) == null && (CanRestoreToPlace(c) || PutAwayByUs(c)))
             {
                 RestoreThenPlace(c);
                 return $"{name} was restored from minimized and moved to its spot.";
@@ -1365,7 +1445,14 @@ public sealed partial class Engine : IDisposable
             int moved = 0, returned = 0;
             foreach (var c in _clients.Values.ToList())
             {
-                if (c.Character == null || !_os.Exists(c.Handle) || _os.IsMinimized(c.Handle)) continue;
+                if (c.Character == null || !_os.Exists(c.Handle)) continue;
+                if (_os.IsMinimized(c.Handle))
+                {
+                    // Behind its stack's front, which moves to the primary display and back: it goes along.
+                    if (c.PutAway && ActiveStackOf(c) != null && SpotFor(c.Character) is { } behind
+                        && (c.DisplacedFrom != null || MonitorById(behind.MonitorId) == null)) PlaceMinimized(c, behind);
+                    continue;
+                }
                 var mode = DetectMode(c.Handle);
                 if (mode is ClientMode.Fullscreen or ClientMode.Unknown) continue;
 
@@ -1428,6 +1515,7 @@ public sealed partial class Engine : IDisposable
                 Status?.Invoke($"A display disconnected. {moved} client{Plural(moved)} moved to the primary display until it returns.", false);
             if (returned > 0)
                 Status?.Invoke($"Displays settled. {returned} client{Plural(returned)} returned to {(returned == 1 ? "its spot" : "their spots")}.", false);
+            TendStacksSoon();
             Changed?.Invoke();
         }
         catch (Exception ex)

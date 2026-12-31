@@ -75,9 +75,12 @@ public sealed partial class Engine
     /// </summary>
     public string HideStackTarget()
     {
-        if (FindHideTarget() is not { } t || !t.Clients.Any(ShowingOrRestoring)) return "none";
+        if (FindHideTarget() is not { } t || !t.Clients.Any(CountsAsShown)) return "none";
         return t.IsStack && t.Clients.Count >= 2 ? "stack" : "client";
     }
+
+    /// <summary>Up, coming back, or minimized only because it's behind its stack's front (a skipped one, say).</summary>
+    private bool CountsAsShown(TrackedClient c) => ShowingOrRestoring(c) || FrontOver(c) != null;
 
     /// <summary>Hide Current Stack: minimizes the target's running, followed clients (on macOS, Fixed Window clients are hidden). Returns the status message.</summary>
     public string HideStack()
@@ -86,7 +89,8 @@ public sealed partial class Engine
         _pointerAsked = new();   // a press still waiting to hear where the pointer is, even with everything hidden
         var t = FindHideTarget();
         var showing = t?.Clients.Where(ShowingOrRestoring).ToList() ?? new List<TrackedClient>();
-        if (t == null || showing.Count == 0)
+        var shown = t?.Clients.Where(CountsAsShown).ToList() ?? new List<TrackedClient>();
+        if (t == null || shown.Count == 0)
         {
             if (t != null) HideClients([], t.Clients);
             message = "Hide Current Stack: nothing to hide here. Click into a client, or point at a stack.";
@@ -94,11 +98,11 @@ public sealed partial class Engine
             return message;
         }
 
+        int n = shown.Count;
         HideClients(showing, t.Clients);
-        int n = showing.Count;
         message = t.IsStack && t.Clients.Count >= 2
             ? $"Hid {t.Place} ({n} client{Plural(n)})."
-            : $"Hid {showing[0].Character ?? "the client"}.";
+            : $"Hid {shown[0].Character ?? "the client"}.";
         Status?.Invoke(message, false);
         return message;
     }

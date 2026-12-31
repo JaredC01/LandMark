@@ -249,7 +249,7 @@ public sealed partial class Engine
         _stackFront.Clear();
         ForgetCycle();
         foreach (var (monitorId, zone, members) in Stacks(ActiveLayout))
-            if (FirstRunning(members) is { } front) _stackFront[StackKey(monitorId, zone)] = front;
+            if ((BroughtForward(members) ?? FirstRunning(members)) is { } front) _stackFront[StackKey(monitorId, zone)] = front;
     }
 
     /// <summary>Before Show All and Apply Layout bring clients forward: a press that's still at it has nothing more to say.</summary>
@@ -282,9 +282,11 @@ public sealed partial class Engine
     /// </summary>
     public bool NoteStackFront()
     {
+        NotePressSeen();
         if (RecentCycle || FocusedClient() is not { Character: { } name } || StackKeyFor(ActiveLayout, name) is not { } key) return false;
         bool changed = _covered.Remove(key) || !_stackFront.TryGetValue(key, out var old) || !string.Equals(old, name, StringComparison.OrdinalIgnoreCase);
         _stackFront[key] = name;
+        if (changed) TendStacksSoon();
         return changed;
     }
 
@@ -388,14 +390,18 @@ public sealed partial class Engine
 
         _stackFront[key] = next;
         _lastCycle = (key, DateTime.UtcNow);
+        NotePressed([client.Handle]);
         StackCycled?.Invoke(new StackSwitch(client.Handle, [client.Handle]));
         long picked = sw.ElapsedMilliseconds;
         bool wasMinimized = client.Minimized;
+        if (OneUp) AskingUp(client);   // first: the answer can be quick
         // Focus brings the window to the front by itself, restoring it first if it's minimized. It runs off the UI
         // thread, newest press wins.
         _os.FocusSoon(client.Handle, []);
         // A hidden stack is being brought back: get the rest of it ready behind this client, so the next press is instant.
-        if (wasMinimized) RestoreRestSoon(layout, t.MonitorId, t.Zone, client);
+        // Not where clients behind cost as much as the one in front: there only this one comes back.
+        if (!OneUp && wasMinimized) RestoreRestSoon(layout, t.MonitorId, t.Zone, client);
+        TendStacksSoon();
         long switched = sw.ElapsedMilliseconds;
         message = $"{placeTitle}: {next} in front ({IndexOf(members, next) + 1} of {members.Count}).";
         // No window refresh here: nothing in the window changes, and a refresh rebuilds every row.
@@ -422,19 +428,43 @@ public sealed partial class Engine
     /// <summary>Clients Cycle Stacked Clients asked to restore and that may not have answered yet, and until when that counts.</summary>
     private readonly Dictionary<nint, DateTime> _restoring = new();
 
-    private void NoteRestoring(TrackedClient c) => _restoring[c.Handle] = DateTime.UtcNow + RestoringFor;
+    /// <summary>
+    /// To be called before every press for a client, whatever LandMark believes about it: the system brings it back if it's
+    /// minimized by then. Whether it's down now, or will be.
+    /// </summary>
+    private bool AskingUp(TrackedClient c)
+    {
+        c.AskedUp = OneUp;
+        // The last: hidden while it was still to be minimized behind its stack, so nothing else tells of it yet.
+        if (!c.Minimized && !c.PutAway && !_os.StillToMinimize(c.Handle)) return false;
+        NoteRestoring(c);
+        return true;
+    }
+
+    private void NoteRestoring(TrackedClient c)
+    {
+        _restoring[c.Handle] = DateTime.UtcNow + RestoringFor;
+        if (!OneUp) return;
+        c.AskedUp = true;
+        c.ComingBack = c.Minimized || _os.StillToMinimize(c.Handle);   // not one that's up after all: it would never say it came back
+    }
 
     private static readonly TimeSpan RestoringFor = TimeSpan.FromSeconds(3.5);
 
     /// <summary>The OS says a client was minimized or came back. Just after it was asked to come back, that can still be about the hide or the restore before.</summary>
-    private void NoteAnswered(TrackedClient c)
+    private void NoteAnswered(TrackedClient c, bool up)
     {
+        if (up) c.ComingBack = false;
+        else if (c.ComingBack) return;   // it was still to be minimized behind its stack, and comes back after that
         if (_restoring.TryGetValue(c.Handle, out var until) && until - DateTime.UtcNow < RestoringFor - TimeSpan.FromSeconds(0.7)) _restoring.Remove(c.Handle);
     }
 
     /// <summary>Whether hiding a client would do something: it's showing, or it's minimized but on its way back.</summary>
     private bool ShowingOrRestoring(TrackedClient c) =>
-        !_os.IsMinimized(c.Handle) || (_restoring.TryGetValue(c.Handle, out var until) && DateTime.UtcNow < until);
+        !_os.IsMinimized(c.Handle) || Restoring(c);
+
+    /// <summary>Whether LandMark asked a client to come back a moment ago and hasn't seen it answer.</summary>
+    private bool Restoring(TrackedClient c) => _restoring.TryGetValue(c.Handle, out var until) && DateTime.UtcNow < until;
 
     /// <summary>
     /// Hides clients. The newest request wins, so a Cycle Stacked Clients press that's still restoring clients is
@@ -444,16 +474,24 @@ public sealed partial class Engine
     private void HideClients(IReadOnlyList<TrackedClient> clients, IReadOnlyList<TrackedClient> wanted)
     {
         foreach (var key in wanted.Select(c => c.Character is { } n ? StackKeyFor(ActiveLayout, n) : null)) if (key != null) _restRestores.Remove(key);
+        foreach (var c in wanted) c.PutAway = false;
         if (_toFront is { } waiting) waiting.Then = null;
         _pointerAsked = new();
         _os.CancelFocusSoon(wanted.Select(c => c.Handle).ToList());
-        foreach (var c in clients)
+        // One that looks minimized may have a request to come back waiting: minimizing it again waits behind that.
+        var hiding = clients.Union(wanted.Where(c => c.AskedUp)).ToList();
+        foreach (var c in hiding)   // all of them first: none counts as coming back when the first one answers
         {
             _restoring.Remove(c.Handle);
+            c.ComingBack = c.AskedUp = false;
+        }
+        foreach (var c in hiding)
+        {
             if (c.Character is { } name && SpotFor(name) is { } spot) Uncover(spot.MonitorId);
             _os.Minimize(c.Handle, ResolveMode(c));
             c.Minimized = true;
         }
+        foreach (var c in hiding) NoteNotOver(c);   // one that was only on its way back never says it went down
         if (clients.Count > 0) _os.HidingDone();
         PressEnded?.Invoke(wanted.Select(c => c.Handle).ToList());
     }

@@ -71,6 +71,7 @@ public sealed class LinuxPlatform : IWindowPlatform
             return;
         }
         if (old.Title != now.Title) Raise(h, WindowEvent.TitleChanged);
+        if (old.Minimized != now.Minimized) _leaving.TryRemove(h, out _);
         if (old.Minimized != now.Minimized) Raise(h, now.Minimized ? WindowEvent.MinimizeStart : WindowEvent.MinimizeEnd);
         if (old.Frame != now.Frame || old.FullScreen != now.FullScreen || old.MaximizeMode != now.MaximizeMode)
         {
@@ -89,6 +90,7 @@ public sealed class LinuxPlatform : IWindowPlatform
             _pending.Remove(h);
         }
         _modes.Forget(h);
+        _leaving.TryRemove(h, out _);
         Raise(h, WindowEvent.Destroyed);
     }
 
@@ -150,7 +152,8 @@ public sealed class LinuxPlatform : IWindowPlatform
 
     public string Title(nint window) => Win(window)?.Title ?? "";
 
-    public bool IsMinimized(nint window) => Win(window)?.Minimized ?? false;
+    /// <summary>One that's about to be minimized behind its stack counts already: whatever brings it back has to undo that too.</summary>
+    public bool IsMinimized(nint window) => Win(window) is { } w && (w.Minimized || Leaving(window, w.Pid));
 
     public bool IsMaximized(nint window) => Win(window)?.MaximizeMode == 3;
 
@@ -217,6 +220,34 @@ public sealed class LinuxPlatform : IWindowPlatform
     public bool SetRestoreRect(nint window, Rectangle raw) => SetRect(window, raw) == MoveOutcome.Moved;
 
     public void Minimize(nint window, ClientMode mode) => Command("minimize", window, c => c["v"] = true);
+
+    /// <summary>KWin lets a covered client draw at full speed (measured 2026-12-30).</summary>
+    public bool CoveredClientsKeepDrawing => true;
+
+    public bool PutAway(nint window, ClientMode mode)
+    {
+        if (Win(window) is not { } w) return true;
+        if (w.Pid != 0 && w.Pid == _bridge.ActivePid) return false;
+        if (!w.Minimized) _leaving[window] = Environment.TickCount64;
+        Command("putAway", window);
+        return true;
+    }
+
+    public bool StillToMinimize(nint window) => Win(window) is { Minimized: false } w && Leaving(window, w.Pid);
+
+    /// <summary>
+    /// Clients asked to minimize behind their stack that KWin hasn't told of yet, and when. KWin runs commands in order,
+    /// so a later restore still wins. It leaves a client alone that's in use by then.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, long> _leaving = new();
+
+    private bool Leaving(nint window, uint pid)
+    {
+        if (!_leaving.TryGetValue(window, out var asked)) return false;
+        if (pid != _bridge.ActivePid && Environment.TickCount64 - asked < 1000) return true;
+        _leaving.TryRemove(window, out _);
+        return false;
+    }
 
     public void HidingDone() => _bridge.Send(new JsonObject { ["op"] = "raiseActive" });
 
@@ -348,10 +379,10 @@ public sealed class LinuxPlatform : IWindowPlatform
                 offsets[(string)o["id"]!] = list.Count;
                 if (o["frame"] == null) continue;
                 // Not a client, so no lasting handle: a negative one, only good for Describe.
-                var h = (nint)(-(++_nextOther));
+                var h = _handles.TryGetValue((string)o["id"]!, out var known) ? known : (nint)(-(++_nextOther));
                 var rect = RectD.From(o["frame"]).Round();
                 uint pid = (uint?)o["pid"] ?? 0;
-                _others[h] = $"\"{(string?)o["title"]}\" class {(string?)o["cls"]} pid {pid} frame {rect}";
+                if (h < 0) _others[h] = $"\"{(string?)o["title"]}\" class {(string?)o["cls"]} pid {pid} frame {rect}";
                 list.Add(new CoveringWindow(h, pid, rect));
             }
         }

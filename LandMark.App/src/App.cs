@@ -151,6 +151,10 @@ internal sealed class App : Application
             _window?.RequestRefresh();
             UpdateTray();
         };
+        // With every switch in a stack: the window catches up once that's over, so a refresh never holds up a press.
+        var shown = new Avalonia.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
+        shown.Tick += (_, _) => { shown.Stop(); _window?.RequestRefresh(); };
+        _engine.ShownChanged += () => { shown.Stop(); shown.Start(); };
         _engine.NewCharacter += OnNewCharacter;
         _engine.Status += OnStatus;
 

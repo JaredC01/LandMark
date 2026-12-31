@@ -48,6 +48,13 @@ public interface IWindowPlatform : IDisposable
     /// </summary>
     ClientMode? TaskbarSettingMode { get; }
 
+    /// <summary>
+    /// True where a client behind another one keeps drawing at full speed (Windows and KWin with EVE, measured
+    /// 2026-12-30). Then only the front client of each stack stays up and the others are minimized. macOS stops drawing
+    /// covered windows by itself, so there they stay up.
+    /// </summary>
+    bool CoveredClientsKeepDrawing => false;
+
     /// <summary>Connected displays (unordered, unnumbered; the engine sorts and numbers them).</summary>
     List<MonitorInfo> GetMonitors();
 
@@ -103,8 +110,28 @@ public interface IWindowPlatform : IDisposable
     /// <summary>Puts a client away. Where the OS can't minimize a mode from outside (macOS Fixed Window), it's hidden instead.</summary>
     void Minimize(nint window, ClientMode mode);
 
+    /// <summary>
+    /// Minimizes a client that's behind another one: nothing else gets focus or changes place, a client in use is left
+    /// alone, and the caller never waits for the client. A later <see cref="FocusSoon"/> or <see cref="Restore"/> of it wins.
+    /// False if it was seen to be in use, so nothing was asked.
+    /// </summary>
+    bool PutAway(nint window, ClientMode mode)
+    {
+        Minimize(window, mode);
+        return true;
+    }
+
+    /// <summary>
+    /// Whether a client was asked to minimize behind its stack (<see cref="PutAway"/>) and hasn't yet: it counts as
+    /// minimized, but the user still sees it and can go to it.
+    /// </summary>
+    bool StillToMinimize(nint window) => false;
+
     /// <summary>Brings a minimized (or hidden) client back without activating it.</summary>
     void Restore(nint window);
+
+    /// <summary>The same where the user didn't ask for it just now, so nothing may wait for a client that doesn't answer.</summary>
+    void RestoreSoon(nint window) => Restore(window);
 
     /// <summary>Lifts a window above other normal windows without taking focus.</summary>
     void Raise(nint window);

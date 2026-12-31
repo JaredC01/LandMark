@@ -13,10 +13,12 @@ public sealed partial class Engine
         var captured = new List<(string Name, Spot Spot)>();
         foreach (var c in _clients.Values)
         {
-            if (c.Character == null || _os.IsMinimized(c.Handle)) continue;
-            var mode = DetectMode(c.Handle);
+            // One that's only minimized behind its stack's front is saved too, where it comes back up.
+            var over = _os.IsMinimized(c.Handle) ? FrontOver(c) : null;
+            if (c.Character == null || (over == null && _os.IsMinimized(c.Handle))) continue;
+            var mode = over == null ? DetectMode(c.Handle) : ResolveMode(c);
             if (mode == ClientMode.Fullscreen) continue;   // where EVE put it, not a spot; keep the saved one
-            var vis = VisibleRect(c.Handle, mode);
+            var vis = over == null ? VisibleRect(c.Handle, mode) : BehindRect(c, over, mode);
             var mon = MonitorContaining(Monitors, vis);
             if (mon == null) continue;
 
@@ -55,6 +57,17 @@ public sealed partial class Engine
         _store.Save();
         Changed?.Invoke();
         return n;
+    }
+
+    /// <summary>Where a client that's minimized behind its stack's front shows when it comes back; if that can't be told, where the front is.</summary>
+    private Rectangle BehindRect(TrackedClient c, TrackedClient front, ClientMode mode)
+    {
+        if (_os.GetRestoreRect(c.Handle, out bool maximized) is { } raw && !maximized)
+        {
+            if (mode != ClientMode.Windowed) return raw;
+            if (c.Insets is { } i) return Rectangle.FromLTRB(raw.Left + i.Left, raw.Top + i.Top, raw.Right - i.Right, raw.Bottom - i.Bottom);
+        }
+        return VisibleRect(front.Handle, ResolveMode(front));
     }
 
     /// <summary>

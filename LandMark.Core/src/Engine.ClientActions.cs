@@ -9,7 +9,7 @@ public sealed partial class Engine
     {
         var included = _clients.Values.Where(c => _os.Exists(c.Handle) && FollowsShowAll(c)).ToList();
         var showing = included.Where(ShowingOrRestoring).ToList();
-        int n = showing.Count;
+        int n = included.Count(c => showing.Contains(c) || FrontOver(c) != null);
         HideClients(showing, included);
         var message = n == 0 ? "All clients were already hidden." : $"{n} client{Plural(n)} hidden.";
         message += SkippedNote();
@@ -31,9 +31,16 @@ public sealed partial class Engine
         // forward, so nothing stays covered (and names don't show the press's client meanwhile).
         ForgetCycle();
         NoteStackFront();
+        var picks = StackPicks(stackOneInFront: false, showing: true);
+        foreach (var (key, pick) in picks) _stackFront[key] = pick.Character!;
         foreach (var c in _clients.Values.ToList())
         {
             if (!_os.Exists(c.Handle) || !_os.IsMinimized(c.Handle) || !FollowsShowAll(c)) continue;
+            if (StaysBehind(c, picks, where: true))
+            {
+                c.PutAway = true;
+                continue;
+            }
             if (ResolveMode(c) is ClientMode.Windowed or ClientMode.FixedWindow)
             {
                 NoteRestoring(c);
@@ -84,6 +91,7 @@ public sealed partial class Engine
         if (stackOneInFront) ResetStackFronts();
         else _covered.Clear();   // every side's client was just brought forward
         if (used != null) NoteStackFront();
+        TendStacksSoon();
         Changed?.Invoke();
     }
 
@@ -222,6 +230,7 @@ public sealed partial class Engine
         foreach (var (handle, _) in clients)
         {
             if (!_os.Exists(handle)) continue;
+            _closing[handle] = DateTime.UtcNow.AddMinutes(2);   // a quit prompt can wait for the user
             _os.RequestClose(handle);
             n++;
         }

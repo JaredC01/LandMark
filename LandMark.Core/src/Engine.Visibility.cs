@@ -17,7 +17,9 @@ public sealed partial class Engine
 
     private ClientVisibility GetVisibility(TrackedClient c, Func<nint, IReadOnlyList<CoveringWindow>?> lookup, HashSet<uint> evePids)
     {
-        if (_os.IsMinimized(c.Handle)) return Report(c, ClientVisibility.Minimized, null);
+        if (_os.IsMinimized(c.Handle))
+            // Behind the client in front of its stack, it's as visible as that one, minimized or not.
+            return FrontOver(c) is { } front ? GetVisibility(front, lookup, evePids) : Report(c, ClientVisibility.Minimized, null);
         var mode = ResolveMode(c);
         var target = mode == ClientMode.Windowed ? (_os.GetVisibleRect(c.Handle) ?? _os.GetRect(c.Handle)) : _os.GetRect(c.Handle);
         var desktop = Monitors.Count > 0 ? Monitors[0].Bounds : target;

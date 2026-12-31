@@ -121,8 +121,8 @@ public sealed partial class Engine
 
         _togetherAt = next;
         _lastCycle = (group, DateTime.UtcNow);
-        var minimized = shown.Where(s => s.Client.Minimized).ToList();
-        foreach (var (_, client) in minimized) NoteRestoring(client);
+        NotePressed(shown.Select(s => s.Client.Handle).ToList());
+        var minimized = shown.Where(s => AskingUp(s.Client)).ToList();
         StackCycled?.Invoke(new StackSwitch(focus.Handle, shown.Select(s => s.Client.Handle).ToList()));
         // Each comes over the ones before it, so where spots overlap the smaller one goes last (as in BringAllToFront).
         var beside = shown.Where(s => s.Client != focus).OrderByDescending(s => Quarters(ZoneMask(s.Zone))).Select(s => s.Client.Handle).ToList();
@@ -130,7 +130,9 @@ public sealed partial class Engine
             _os.FocusSideSoon(focus.Handle, beside, shown.Select(s => (s.Client.Handle, Area: ZoneRect(mon.Bounds, s.Zone)))
                 .OrderBy(s => s.Area.Width * (long)s.Area.Height).ToList());
         else _os.FocusSoon(focus.Handle, beside);
-        foreach (var (zone, client) in minimized) RestoreRestSoon(layout, monitorId, zone, client);
+        if (!OneUp)
+            foreach (var (zone, client) in minimized) RestoreRestSoon(layout, monitorId, zone, client);
+        TendStacksSoon();
 
         message = $"{place}: {string.Join(", ", shown.Select(s => s.Client.Character))} in front ({next + 1} of {sides.Max(s => s.Members.Count)}).";
         Status?.Invoke(message, false);
@@ -140,6 +142,28 @@ public sealed partial class Engine
     /// <summary>The place in the stacks the last press on a monitor that cycles together went to.</summary>
     private int _togetherAt;
 
-    /// <summary>Whether Cycle Stacked Clients ran a moment ago: the OS may not report the new focus yet.</summary>
-    private bool RecentCycle => (DateTime.UtcNow - _lastCycle.At).TotalMilliseconds < 1500;
+    /// <summary>
+    /// Whether Cycle Stacked Clients ran a moment ago: the OS may not report the new focus yet. Where the clients behind
+    /// are minimized, that ends once focus has arrived and settled: a client the user goes to next must not be taken for
+    /// one behind.
+    /// </summary>
+    private bool RecentCycle => (DateTime.UtcNow - _lastCycle.At).TotalMilliseconds is var age && age < (OneUp && _pressSeen ? 400 : 1500);
+
+    /// <summary>The clients the last press brought forward, and whether one of them was seen with focus since.</summary>
+    private IReadOnlyList<nint> _pressed = [];
+    private bool _pressSeen;
+
+    private void NotePressed(IReadOnlyList<nint> clients)
+    {
+        _pressed = clients;
+        _pressSeen = false;
+        if (!OneUp) return;
+        Delay(200, NotePressSeen);
+        Delay(420, () => NoteStackFront());   // whoever the user went to while focus was still settling
+    }
+
+    private void NotePressSeen()
+    {
+        if (OneUp && !_pressSeen && FocusedClient() is { } c && _pressed.Contains(c.Handle)) _pressSeen = true;
+    }
 }

@@ -48,6 +48,7 @@ internal sealed class StackNames : IDisposable
         public OverlayWindow Window { get; } = window;
         public CombatBorder Border { get; } = border;
         public string Drawn = "";
+        public int? TitleBar;
     }
 
     public StackNames(IWindowPlatform os, SettingsStore store, Engine engine, OverlayPlacement placement)
@@ -61,6 +62,7 @@ internal sealed class StackNames : IDisposable
         // Another window in front: whose names show, and what covers them, may have changed.
         _focusTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(100), DispatcherPriority.Background, (_, _) => CheckFocus());
         _engine.Changed += () => Dispatcher.UIThread.Post(Sync, DispatcherPriority.Background);
+        _engine.ShownChanged += () => Dispatcher.UIThread.Post(Sync, DispatcherPriority.Background);
         _placement.CheckNow += () => { if (_strips.Count > 0) Apply(); };
     }
 
@@ -261,7 +263,10 @@ internal sealed class StackNames : IDisposable
         }
         int width = _store.Settings.CombatAlerts.BorderWidth;
         double units = strip.Window.Units;
-        int bar = _os.Exists(client.Handle) ? _os.TitleBarHeight(client.Handle) : 0;
+        // Minimized behind the front one, there's no title bar or place to measure: as it was, or as the front one's.
+        bool behind = _os.CoveredClientsKeepDrawing && _os.Exists(client.Handle) && _os.IsMinimized(client.Handle);
+        if (!behind) strip.TitleBar = _os.Exists(client.Handle) ? _os.TitleBarHeight(client.Handle) : 0;
+        int bar = strip.TitleBar ?? (_os.Exists(view.Front.Handle) && !_os.IsMinimized(view.Front.Handle) ? _os.TitleBarHeight(view.Front.Handle) : 0);
         var columns = Columns(view, client.Step, _store.Settings);
         string drawn = $"{width}|{bar / units}|{string.Join("|", columns.Select(c => c.Name + c.Suffix + c.Farthest))}";
         if (strip.Drawn != drawn)
@@ -276,6 +281,7 @@ internal sealed class StackNames : IDisposable
         // fullscreen: even an invisible window coming over it would end it.
         if (strip.Window.Handle != 0 && strip.Window.Placed is { } at && !OverlayPlacement.IsBlocked(blocked, at)) _os.KeepOverlayOnTop(strip.Window.Handle);
         var rect = _placement.Frame(client.Handle, stack);
+        if (rect.IsEmpty && behind) rect = _placement.Frame(view.Front.Handle, stack);   // where it comes up
         if (rect.IsEmpty) return;
         // From the client's top edge to just under the names (they start 8 below the border or the title bar).
         int height = (int)Math.Ceiling(strip.Border.RowTop(units) * units + (StackRow.NameHeight + 2) * units);
